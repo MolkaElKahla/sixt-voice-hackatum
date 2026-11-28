@@ -14,8 +14,22 @@ MOCK_WEATHER=snow python cli.py # force snow -> AWD recommendation
 
 uvicorn app.server:app --reload --port 8000   # WebSocket server for the iOS app
 python cli.py --ws ws://localhost:8000/ws     # CLI against the running server
-pytest -q                                      # 17 tests
+pytest -q                                      # 18 tests
 ```
+
+Windows PowerShell (run from `sixt-voice-backend`):
+```powershell
+py -3 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+$env:MOCK_WEATHER = "snow"
+.\.venv\Scripts\python.exe cli.py
+```
+To start the WebSocket server on Windows, run:
+```powershell
+& (Join-Path (Get-Location) ".venv\Scripts\python.exe") -m uvicorn app.server:app --reload --port 8000
+```
+
 Try: `I need an SUV from Munich Airport to Salzburg this Friday for a ski weekend`
 then `back on sunday`, then `/confirm`.  Use `/partial <text>` to simulate a partial transcript.
 
