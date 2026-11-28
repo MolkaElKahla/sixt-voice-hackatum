@@ -105,7 +105,29 @@ def test_ranking_says_so_when_brand_unavailable():
     t = TripState()
     t.apply({"preferences": {"brands": ["Porsche"]}})
     r = vehicles.rank(FLEET, t)
-    assert r["notes"] and "Porsche" in r["notes"][0] and r["primary"]
+    assert r["notes"] and "Porsche" in r["notes"][0]
+    assert not r["primary"] and r["requires_brand_permission"]
+    assert r["brand_alternatives_available"] > 0
+
+
+def test_vehicle_reasons_do_not_claim_unverified_pet_fit():
+    t = TripState()
+    t.apply({"travellers": {"adults": 2, "pets": ["dog"]}, "preferences": {"brands": ["BMW"]}})
+    ranked = vehicles.rank(FLEET, t)
+    reason_text = " ".join(ranked["primary"][0]["reasons"]).lower()
+    assert "dog" in reason_text and "physical fit is unverified" in reason_text
+    assert any("Pet acceptance and physical fit are unverified" in caveat
+               for caveat in ranked["recommendation"]["caveats"])
+
+
+def test_missing_vehicle_price_is_not_treated_as_cheap():
+    offer = _offer("BMW Touring", "STATION_WAGON", total=0)
+    trip = TripState()
+    base_score, _ = vehicles.score(offer, trip, min_total=60, median_total=100)
+    trip.trip.vibe = "economical"
+    economy_score, reasons = vehicles.score(offer, trip, min_total=60, median_total=100)
+    assert economy_score == base_score
+    assert "over your budget" not in reasons
 
 
 def test_seats_are_a_hard_filter():
@@ -195,6 +217,29 @@ def test_offline_route_crosses_the_alps():
         assert ctx["sources"]["traffic"] == "simulated"
         await c.close()
     asyncio.run(go())
+
+
+def test_malformed_trip_inputs_are_rejected_without_crashing():
+    trip = TripState()
+    result = trip.apply({
+        "pickup_at": "not-a-date",
+        "dropoff_at": "also-not-a-date",
+        "driver_age": -1,
+        "passengers": -2,
+        "travellers": {"adults": -1, "children": -1, "child_ages": [-2]},
+        "preferences": {"budget_total": -50},
+    })
+    assert result["errors"]
+    assert trip.driver_age is None
+    assert trip.passengers is None
+    assert trip.preferences.budget_total is None
+
+
+def test_traffic_handles_malformed_inputs():
+    from app.context.traffic import simulated
+    assert simulated(None, 300) is None
+    assert simulated("not-a-date", 300) is None
+    assert simulated("2026-12-04T10:00", -1) is None
 
 
 def test_winter_rules_are_seasonal():

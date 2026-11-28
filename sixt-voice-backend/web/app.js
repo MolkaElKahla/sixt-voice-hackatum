@@ -5,7 +5,8 @@ person is still talking. "Confirm" in speech is just another sentence: only
 the button sends {type:"confirm"}.
 */
 
-const WAKE = /\b(?:hey|hi|okay|ok)\s+sixt\b/i;
+const WAKE = /\b(?:(?:hey|hi|okay|ok)\s+sixt|hell?o+(?:\s+sixt)?)\b/i;
+const HELLO_ONLY = /^hell?o+(?:\s+sixt)?[.!?]*$/i;
 const TOOL_HINT = {
   update_booking_draft: "Noting that.",
   get_trip_context: "Checking weather and the roads.",
@@ -29,7 +30,7 @@ const resetBtn = document.getElementById("reset");
 const languageSelect = document.getElementById("language");
 
 const PHASE_COPY = {
-  asleep: "Tap the orb, or say Hey Sixt.",
+  asleep: "Tap the orb, or say Hello or Hey Sixt.",
   listening: "Listening",
   thinking: "Thinking",
   speaking: "Speaking",
@@ -119,8 +120,12 @@ function send(obj) {
 const urlModel = new URLSearchParams(location.search).get("model");
 
 function sendHello(extra) {
+  const sessionId = localStorage.getItem("sixt-session-id");
+  const replayFrom = Number(localStorage.getItem("sixt-last-eid") || 0);
   send({
     type: "hello",
+    ...(sessionId ? { session_id: sessionId } : {}),
+    replay_from_eid: Number.isSafeInteger(replayFrom) && replayFrom >= 0 ? replayFrom : 0,
     ...(urlModel ? { model: urlModel } : {}),
     conversation_language: conversationLanguage,
     stt_locale: { en: "en-US", de: "de-DE", fr: "fr-FR" }[conversationLanguage],
@@ -268,7 +273,7 @@ function onFinal(raw, alts = []) {
   const woke = WAKE.test(text);
   const command = stripWake(text);
   if (!sessionActive && !armedByTap && !woke) return;
-  if (woke && !command) {
+  if (woke && !command && !HELLO_ONLY.test(text.trim())) {
     sessionActive = true;
     armedByTap = true;
     setPhase("listening");
@@ -310,6 +315,13 @@ function ensureMic() {
     if (event.error === "not-allowed" || event.error === "service-not-allowed") {
       micOn = false;
       setHint("Mic is blocked. Type the trip instead.");
+    } else if (event.error === "no-speech") {
+      setHint("I didn't hear anything. Try again, or type your message.");
+    } else if (event.error === "audio-capture") {
+      micOn = false;
+      setHint("Microphone unavailable. Check its connection or type your message.");
+    } else if (event.error === "network") {
+      setHint("Speech recognition lost its connection. Try again, or type your message.");
     }
   };
   rec.onend = () => {
@@ -607,12 +619,23 @@ function renderDraft(d) {
 }
 
 function onEvent(ev) {
+  const knownSessionId = localStorage.getItem("sixt-session-id");
+  if (ev.session_id && ev.session_id !== knownSessionId) {
+    localStorage.setItem("sixt-session-id", ev.session_id);
+    localStorage.removeItem("sixt-last-eid");
+  }
+  if (Number.isSafeInteger(ev.eid) && ev.eid > 0) {
+    const lastEid = Number(localStorage.getItem("sixt-last-eid") || 0);
+    if (ev.eid <= lastEid) return;
+    localStorage.setItem("sixt-last-eid", String(ev.eid));
+  }
   if (typeof ev.turn_id === "number") {
     if (ev.turn_id <= droppedThrough) return;
     activeTurn = Math.max(activeTurn, ev.turn_id);
   }
   switch (ev.type) {
     case "ready":
+      if (ev.session_id) localStorage.setItem("sixt-session-id", ev.session_id);
       setConversationLanguage(ev.conversation_language || conversationLanguage, false);
       draft = ev.draft || {};
       renderDraft(draft);

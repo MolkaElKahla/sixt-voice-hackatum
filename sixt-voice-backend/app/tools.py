@@ -152,6 +152,7 @@ class ToolRuntime:
         self.ui_call = False  # True while applying an explicit selection from the app's UI
         self.strict = bool(cfg and getattr(cfg, "llm_mode", "mock") == "openai")  # code-level guards for a real LLM
         self._search_turn: dict[str, int] = {}
+        self._shown_search: Optional[str] = None
         self.station: Optional[Location] = None
         self.return_station: Optional[Location] = None
         self.ranked: Optional[dict] = None
@@ -237,17 +238,38 @@ class ToolRuntime:
         self._bg.clear()
         self._offers.clear()
         self._offer_ids.clear()
+        self._shown_search = None
+        self._search_turn.clear()
         self.ranked = self.last_context = self.options = self.summary = None
         self.last_recs = []
         self.rec_actions = {}
         self.station = self.return_station = None
 
     # ------------------------------------------------------------------ background work
+    def _invalidate_search_cache(self) -> None:
+        for key, task in list(self._bg.items()):
+            try:
+                is_search = json.loads(key)[0] == "search"
+            except (ValueError, TypeError, IndexError):
+                is_search = False
+            if is_search:
+                if not task.done():
+                    task.cancel()
+                self._bg.pop(key, None)
+        self._offers.clear()
+        self._offer_ids.clear()
+        self._shown_search = None
+        self._search_turn.clear()
+        self.ranked = None
+
     def _search_key(self) -> str:
         t = self.trip
         return json.dumps(["search", t.pickup_location, t.dropoff_location, t.pickup_at, t.dropoff_at,
                            t.vehicle_class, t.transmission, sorted(b.lower() for b in t.preferences.brands),
-                           t.party_size(), t.preferences.ev])
+                           t.party_size(), t.travellers.adults, t.travellers.children,
+                           sorted(t.travellers.child_ages), sorted(p.lower() for p in t.travellers.pets),
+                           t.preferences.ev, t.preferences.comfort, t.preferences.budget_total, t.trip.vibe,
+                           t.trip.luggage])
 
     def _context_key(self) -> str:
         t = self.trip
@@ -277,7 +299,7 @@ class ToolRuntime:
             ret = await self._resolve(t.dropoff_location, 2)
         offers = await self.backend.search_offers(
             station, ret, t.pickup_at, t.dropoff_at, buckets=vehicles.search_buckets(t),
-            brands=t.preferences.brands or None, transmission=t.transmission,
+            brands=None, transmission=t.transmission,
             min_seats=t.party_size(), language=self.language)
         snow = False
         ctx_task = self._bg.get(self._context_key())
@@ -320,6 +342,8 @@ class ToolRuntime:
         res = self.trip.apply(fields)
         if res["invalidated"]:
             self.options, self.summary = None, None
+        if set(res["changed"]) & SEARCH_AFFECTING:
+            self._invalidate_search_cache()
         started = self.prefetch()
         out = {**res, "missing": self.trip.missing(), "working_on": started, "trip": self.trip.draft_view()}
         if (fields.get("reject_recommendations") or fields.get("accept_recommendations"))                 and self.trip.status == "quoted" and self.options:
@@ -331,24 +355,36 @@ class ToolRuntime:
 
     async def _sync_search(self) -> Optional[dict]:
         """Await the (usually already running) search and adopt its results; UI event only when new."""
-        key = self._search_key()
-        fut = self.ensure_search()
-        if fut is None:
-            return None
-        res = await fut
-        self.station, self.return_station = res["station"], res["return_station"]
-        for o in res["offers"]:
-            self._offers[o.offer_id] = o
-            self._offer_ids.add(o.offer_id)
-        self.ranked = res["ranked"]
+        while True:
+            key = self._search_key()
+            fut = self.ensure_search()
+            if fut is None:
+                return None
+            try:
+                res = await fut
+            except asyncio.CancelledError:
+                if key != self._search_key():
+                    continue
+                raise
+            if key != self._search_key():
+                continue
+            self.station, self.return_station = res["station"], res["return_station"]
+            self.ranked = res["ranked"]
+            shown = self.ranked["primary"] + self.ranked["convertibles"]
+            active_ids = {item["offer_id"] for item in shown}
+            self._offers = {offer.offer_id: offer for offer in res["offers"] if offer.offer_id in active_ids}
+            self._offer_ids = set(self._offers)
+            break
         if key != getattr(self, "_shown_search", None):
             self._shown_search = key
             self._search_turn[key] = self.turn_no
-            shown = res["ranked"]["primary"] + res["ranked"]["convertibles"]
             self._ui({"type": "offers", "station": self.station.model_dump(), "rental_days": res["days"],
                       "offers": [self._offers[o["offer_id"]].model_dump() | {"reasons": o.get("reasons", [])}
                                  for o in shown if o["offer_id"] in self._offers],
-                      "notes": res["ranked"]["notes"], "source": self.backend.source})
+                      "notes": res["ranked"]["notes"], "recommendation": res["ranked"].get("recommendation"),
+                      "requires_brand_permission": res["ranked"].get("requires_brand_permission", False),
+                      "brand_alternatives_available": res["ranked"].get("brand_alternatives_available", 0),
+                      "source": self.backend.source})
         return res
 
     async def _t_search_vehicles(self, **_):
@@ -361,6 +397,9 @@ class ToolRuntime:
                 "rental_days": res["days"], "offers": ranked["primary"],
                 "convertible_alternatives": ranked["convertibles"], "notes": ranked["notes"],
                 "brand_matches": ranked["brand_matches"], "considered": ranked["considered"],
+                "recommendation": ranked.get("recommendation"),
+                "requires_brand_permission": ranked.get("requires_brand_permission", False),
+                "brand_alternatives_available": ranked.get("brand_alternatives_available", 0),
                 "source": self.backend.source}
 
     async def _t_get_trip_context(self, **_):
@@ -386,9 +425,14 @@ class ToolRuntime:
                 "rule": "Mention at most ONE, the most relevant, with its cost, in plain friendly words. Never re-raise declined ones."}
 
     async def _t_select_vehicle(self, offer_id, mileage=None, protection=None, addons=None, **_):
+        current_search = await self._sync_search()
+        if current_search is None:
+            return {"error": f"cannot select a vehicle yet, missing: {self.trip.missing()}"}
+        if self.ranked and self.ranked.get("requires_brand_permission"):
+            return {"error": "no vehicle from the requested make is available; ask whether the customer will consider another make first"}
         offer = self._offers.get(offer_id)
         if offer is None:
-            return {"error": "offer_id is not from the latest search; call search_vehicles first"}
+            return {"error": "offer_id is not in the current customer-visible results; call search_vehicles again"}
         if self.strict and not self.ui_call and self._search_turn.get(self._search_key()) == self.turn_no \
                 and not PICK.search(self.user_text):
             self._guard("no_premature_selection", "blocked select_vehicle in the turn the car was first recommended")
@@ -667,6 +711,13 @@ class ToolRuntime:
         if agreed_amount is None or abs(agreed_amount - s.total) > 0.005:
             return {"error": f"the total changed to {s.total_display}; please review it again"}
         consents = consent_ids if consent_ids is not None else s.default_consents(sms_opt_in)
+        required = {
+            term.consent_id for term in s.terms
+            if term.required or term.confirmation == "required"
+        }
+        missing_consents = sorted(required - set(consents))
+        if missing_consents:
+            return {"error": f"missing required consent: {', '.join(missing_consents)}"}
         mode = self.cfg.confirm_mode if self.cfg else "real_with_fallback"
         reservation: Optional[Reservation] = None
         failure = None

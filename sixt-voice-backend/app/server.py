@@ -173,9 +173,18 @@ app.mount("/static", StaticFiles(directory=WEB_DIR), name="static")
 async def ws_endpoint(ws: WebSocket):
     await ws.accept()
     mgr: SessionManager = ws.app.state.sessions
+    send_lock = asyncio.Lock()
+    last_sent_eid = 0
 
     async def send(ev: dict) -> None:
-        await ws.send_json(ev)
+        nonlocal last_sent_eid
+        async with send_lock:
+            eid = ev.get("eid")
+            if isinstance(eid, int) and eid <= last_sent_eid:
+                return
+            await ws.send_json(ev)
+            if isinstance(eid, int):
+                last_sent_eid = eid
 
     session = None
     try:
@@ -183,10 +192,16 @@ async def ws_endpoint(ws: WebSocket):
         sid = first.get("session_id") if first.get("type") == "hello" else None
         session = await mgr.get_or_create(sid, first.get("profile"))
         replay_from = first.get("replay_from_eid")
-        if replay_from is not None:
-            for ev in session.replay(int(replay_from)):
-                await send(ev)
-        session.subscribe(send)
+        async with send_lock:
+            session.subscribe(send)
+            if replay_from is not None:
+                for ev in session.replay(int(replay_from)):
+                    eid = ev.get("eid")
+                    if isinstance(eid, int) and eid <= last_sent_eid:
+                        continue
+                    await ws.send_json(ev)
+                    if isinstance(eid, int):
+                        last_sent_eid = eid
         await session.handle_message(first)
         while True:
             await session.handle_message(await ws.receive_json())

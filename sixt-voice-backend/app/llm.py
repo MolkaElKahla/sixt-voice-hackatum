@@ -42,11 +42,20 @@ class OpenAICompatLLM:
             scheme = f"{cfg.llm_auth_scheme} " if cfg.llm_auth_scheme else ""
             headers[cfg.llm_auth_header] = f"{scheme}{cfg.llm_api_key}"
         self.client = httpx.AsyncClient(
-            base_url=cfg.llm_base_url, headers=headers,
-            timeout=httpx.Timeout(connect=5, read=60, write=10, pool=5))
+            base_url=cfg.llm_base_url,
+            headers=headers,
+            timeout=httpx.Timeout(connect=5, read=60, write=10, pool=5),
+        )
+        # Per-instance state: models that rejected temperature, and request timestamps for RPM pacing
+        self._no_temperature: set[str] = set()
+        self._sent: deque[float] = deque()
+        self._pace_lock = asyncio.Lock()
 
-    # models that rejected a sampling temperature once (reasoning models): don't send it again
-    _no_temperature: set[str] = set()
+    async def __aenter__(self) -> "OpenAICompatLLM":
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb) -> None:
+        await self.close()
 
     @staticmethod
     def parse_model(spec: str) -> tuple[str, str | None]:
@@ -57,7 +66,7 @@ class OpenAICompatLLM:
     def _payload(self, model_spec: str, messages: list[dict], tools: list[dict]) -> dict:
         model, effort = self.parse_model(model_spec)
         effort = effort or self.cfg.llm_reasoning_effort or None
-        payload = {"model": model, "messages": messages, "stream": True}
+        payload: dict = {"model": model, "messages": messages, "stream": True}
         if tools:
             payload.update(tools=tools, tool_choice="auto")
         if model not in self._no_temperature:
@@ -67,30 +76,43 @@ class OpenAICompatLLM:
         return payload
 
     # ---- client-side pacing: the gateway key allows ~60 requests/min shared by the whole team
-    _sent: deque = deque()
-
     async def _pace(self) -> None:
         rpm = self.cfg.llm_rpm
         if rpm <= 0:
             return
-        now = time.monotonic()
-        while self._sent and now - self._sent[0] > 60:
-            self._sent.popleft()
-        if len(self._sent) >= rpm:
-            await asyncio.sleep(max(0.0, 60 - (now - self._sent[0])) + 0.05)
-        self._sent.append(time.monotonic())
+        async with self._pace_lock:
+            now = time.monotonic()
+            while self._sent and now - self._sent[0] > 60.0:
+                self._sent.popleft()
+            if len(self._sent) >= rpm:
+                wait_s = max(0.0, 60.0 - (now - self._sent[0])) + 0.05
+                await asyncio.sleep(wait_s)
+                now = time.monotonic()
+                while self._sent and now - self._sent[0] > 60.0:
+                    self._sent.popleft()
+            self._sent.append(time.monotonic())
 
-    async def stream(self, messages: list[dict], tools: list[dict], model: str | None = None) -> AsyncIterator[LLMEvent]:
+    async def stream(
+        self,
+        messages: list[dict],
+        tools: list[dict],
+        model: str | None = None,
+    ) -> AsyncIterator[LLMEvent]:
         """Streams one step. Before any token is out: retries 429 briefly, falls back to
         LLM_FALLBACK_MODELS on 5xx / model errors / connection problems (voice must not go silent)."""
-        specs = [model or self.cfg.llm_model] + [m for m in self.cfg.llm_fallback_models if m != (model or self.cfg.llm_model)]
+        primary = model or self.cfg.llm_model
+        specs = [primary] + [m for m in self.cfg.llm_fallback_models if m and m != primary]
         last_err: Exception | None = None
+
         for spec in specs:
-            calls: dict[int, dict] = {}
+            if not spec:
+                continue
             payload = self._payload(spec, messages, tools)
             started = False
+            calls: dict[int, dict] = {}
             try:
                 for attempt in range(4):
+                    calls.clear()
                     await self._pace()
                     async with self.client.stream("POST", "/chat/completions", json=payload) as r:
                         if r.status_code >= 400:
@@ -117,54 +139,95 @@ class OpenAICompatLLM:
                 if started:
                     raise
                 continue
+
             if calls:
                 out = []
                 for i in sorted(calls):
                     c = calls[i]
-                    out.append({"id": c["id"] or f"call_{uuid.uuid4().hex[:8]}", "name": c["name"],
-                                "arguments": c["arguments"] or "{}"})
+                    args = c["arguments"]
+                    if not isinstance(args, str):
+                        args = json.dumps(args)
+                    out.append(
+                        {
+                            "id": c["id"] or f"call_{uuid.uuid4().hex[:8]}",
+                            "name": c["name"],
+                            "arguments": args or "{}",
+                        }
+                    )
                 yield LLMEvent("tool_calls", tool_calls=out)
             return
+
         raise last_err or LLMError("no model available")
 
     @staticmethod
     async def _read(r, calls: dict[int, dict]) -> AsyncIterator[LLMEvent]:
-                async for line in r.aiter_lines():
-                    if not line.startswith("data:"):
-                        continue
-                    data = line[5:].strip()
-                    if data == "[DONE]":
-                        break
-                    try:
-                        chunk = json.loads(data)
-                    except json.JSONDecodeError:
-                        continue
-                    if not chunk.get("choices"):
-                        continue
-                    delta = chunk["choices"][0].get("delta") or {}
-                    if delta.get("content"):
-                        yield LLMEvent("text", text=delta["content"])
-                    for tc in delta.get("tool_calls") or []:
-                        slot = calls.setdefault(tc.get("index", 0), {"id": "", "name": "", "arguments": ""})
-                        if tc.get("id"):
-                            slot["id"] = tc["id"]
-                        fn = tc.get("function") or {}
-                        if fn.get("name"):
-                            slot["name"] += fn["name"]
-                        if fn.get("arguments"):
-                            slot["arguments"] += fn["arguments"]
+        async for line in r.aiter_lines():
+            if not line.startswith("data:"):
+                continue
+            data = line.removeprefix("data:").strip()
+            if data == "[DONE]":
+                break
+            try:
+                chunk = json.loads(data)
+            except json.JSONDecodeError:
+                continue
+            choices = chunk.get("choices") or []
+            if not choices:
+                continue
+            delta = choices[0].get("delta") or {}
+            if delta.get("content"):
+                yield LLMEvent("text", text=delta["content"])
+            for tc in delta.get("tool_calls") or []:
+                slot = calls.setdefault(tc.get("index", 0), {"id": "", "name": "", "arguments": ""})
+                if tc.get("id"):
+                    slot["id"] = tc["id"]
+                fn = tc.get("function") or {}
+                if fn.get("name"):
+                    slot["name"] += fn["name"]
+                if fn.get("arguments") is not None:
+                    arg_chunk = fn["arguments"]
+                    slot["arguments"] += arg_chunk if isinstance(arg_chunk, str) else json.dumps(arg_chunk)
 
-    async def close(self):
+    async def close(self) -> None:
         await self.client.aclose()
 
 
 # --------------------------------------------------------------------------
 WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
-PICKUP_PLACES = ["munich airport", "frankfurt airport", "munich", "frankfurt", "berlin", "hamburg", "stuttgart",
-                 "cologne", "salzburg", "innsbruck"]
-DEST_PLACES = ["florence", "milan", "rome", "venice", "verona", "lake garda", "bologna", "salzburg", "innsbruck",
-               "vienna", "zurich", "paris", "prague", "berlin", "hamburg", "italy", "austria", "switzerland",
-               "france", "tuscany"]
+PICKUP_PLACES = [
+    "munich airport",
+    "frankfurt airport",
+    "munich",
+    "frankfurt",
+    "berlin",
+    "hamburg",
+    "stuttgart",
+    "cologne",
+    "salzburg",
+    "innsbruck",
+]
+DEST_PLACES = [
+    "florence",
+    "milan",
+    "rome",
+    "venice",
+    "verona",
+    "lake garda",
+    "bologna",
+    "salzburg",
+    "innsbruck",
+    "vienna",
+    "zurich",
+    "paris",
+    "prague",
+    "berlin",
+    "hamburg",
+    "italy",
+    "austria",
+    "switzerland",
+    "france",
+    "tuscany",
+]
 BRANDS = ["bmw", "audi", "mercedes", "vw", "volkswagen", "mini", "porsche", "tesla", "skoda", "volvo"]
 YES = r"\s*(yes|yeah|yep|ok|okay|sure|sounds good|go ahead|do it|perfect|great|book it|let's do it)\b.*"
 NO = r"\s*(no|nope|no thanks|skip|not needed|without)\b.*"
@@ -199,8 +262,13 @@ class ScriptedLLM:
 
     @staticmethod
     def _multi(calls: list[tuple[str, dict]]) -> LLMEvent:
-        return LLMEvent("tool_calls", tool_calls=[
-            {"id": f"call_{uuid.uuid4().hex[:8]}", "name": n, "arguments": json.dumps(a)} for n, a in calls])
+        return LLMEvent(
+            "tool_calls",
+            tool_calls=[
+                {"id": f"call_{uuid.uuid4().hex[:8]}", "name": n, "arguments": json.dumps(a)}
+                for n, a in calls
+            ],
+        )
 
     # ------------------------------------------------------------------ understanding
     def _parse(self, text: str, trip: dict) -> dict:
@@ -208,7 +276,7 @@ class ScriptedLLM:
         f: dict = {}
         now = datetime.now()
 
-        def first(places, pattern=None):
+        def first(places: list[str]) -> list[tuple[int, str]]:
             hits = []
             for p in places:
                 for m in re.finditer(rf"\b{re.escape(p)}\b", t):
@@ -216,14 +284,20 @@ class ScriptedLLM:
             hits.sort(key=lambda x: (x[0], -len(x[1])))
             out = []
             for pos, p in hits:
-                if not any(pos >= q and pos < q + len(pp) for q, pp in out):
+                if not any(q <= pos < q + len(pp) for q, pp in out):
                     out.append((pos, p))
             return out
 
-        dest = re.search(r"\b(?:to|in|towards|visit(?:ing)?|heading to|going to)\s+(" + "|".join(DEST_PLACES) + r")\b", t)
+        dest = re.search(
+            r"\b(?:to|in|towards|visit(?:ing)?|heading to|going to)\s+(" + "|".join(DEST_PLACES) + r")\b",
+            t,
+        )
         if dest:
             f["destination"] = dest.group(1).title()
-        origin = re.search(r"\b(?:from|at|pick(?:ing)? (?:it )?up (?:at|in|from)?)\s*(" + "|".join(PICKUP_PLACES) + r")\b", t)
+        origin = re.search(
+            r"\b(?:from|at|pick(?:ing)? (?:it )?up (?:at|in|from)?)\s*(" + "|".join(PICKUP_PLACES) + r")\b",
+            t,
+        )
         if origin and not trip.get("pickup_location"):
             f["pickup_location"] = origin.group(1).title()
         elif not trip.get("pickup_location"):
@@ -232,27 +306,41 @@ class ScriptedLLM:
                     continue
                 f["pickup_location"] = p.title()
                 break
-        drop = re.search(r"\b(?:drop(?:ping)?(?: it)?(?: off)?|return(?: it)?) (?:in|at)\s+(" + "|".join(PICKUP_PLACES + DEST_PLACES) + r")\b", t)
+        drop = re.search(
+            r"\b(?:drop(?:ping)?(?: it)?(?: off)?|return(?: it)?) (?:in|at)\s+("
+            + "|".join(PICKUP_PLACES + DEST_PLACES)
+            + r")\b",
+            t,
+        )
         if drop:
             f["dropoff_location"] = drop.group(1).title()
 
-        mentions = []
-        for m in re.finditer(r"\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday|tomorrow)\b"
-                             r"(?:\s+(?:at\s+)?(\d{1,2})(?::(\d\d))?\s*(am|pm)?)?", t):
-            day = (now + timedelta(days=1)).replace(hour=10, minute=0, second=0, microsecond=0) \
-                if m.group(1) == "tomorrow" else _next_weekday(m.group(1), now)
-            if m.group(2) and (m.group(4) or m.group(0).find(" at ") >= 0 or ":" in (m.group(0) or "")):
+        mentions: list[datetime] = []
+        for m in re.finditer(
+            r"\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday|tomorrow)\b"
+            r"(?:\s+(?:at\s+)?(\d{1,2})(?::(\d\d))?\s*(am|pm)?)?",
+            t,
+        ):
+            day = (
+                (now + timedelta(days=1)).replace(hour=10, minute=0, second=0, microsecond=0)
+                if m.group(1) == "tomorrow"
+                else _next_weekday(m.group(1), now)
+            )
+            if m.group(2) and (m.group(4) or " at " in m.group(0) or ":" in m.group(0)):
                 h, mi = _hour(m.group(2), m.group(3), m.group(4))
                 day = day.replace(hour=h, minute=mi)
             mentions.append(day)
+
         lone = re.search(r"\bat (\d{1,2})(?::(\d\d))?\s*(am|pm)\b", t)
         if lone and mentions and mentions[0].hour == 10:
             h, mi = _hour(lone.group(1), lone.group(2), lone.group(3))
             mentions[0] = mentions[0].replace(hour=h, minute=mi)
+
         have_pick = trip.get("pickup_at")
         if "weekend" in t and not mentions and not have_pick:
             fri = _next_weekday("friday", now).replace(hour=17)
             mentions = [fri, (fri + timedelta(days=2)).replace(hour=18)]
+
         if mentions:
             if not have_pick:
                 f["pickup_at"] = mentions[0].strftime("%Y-%m-%dT%H:%M")
@@ -267,6 +355,7 @@ class ScriptedLLM:
                 if d1.hour == 10 and re.search(r"\b(back|return)", t):
                     d1 = d1.replace(hour=p.hour)
                 f["dropoff_at"] = d1.strftime("%Y-%m-%dT%H:%M")
+
         dur = re.search(r"for (\d+) days?", t)
         if dur and (f.get("pickup_at") or have_pick):
             p = datetime.fromisoformat(f.get("pickup_at") or have_pick)
@@ -284,12 +373,18 @@ class ScriptedLLM:
             travellers["pets"] = pets
         if travellers:
             f["travellers"] = travellers
+
         pref: dict = {}
         brands = [b for b in BRANDS if re.search(rf"\b{b}\b", t)]
         if brands:
             pref["brands"] = [b.upper() if len(b) <= 3 else b.title() for b in brands]
-        for w, c in (("comfortable", "comfortable"), ("comfort", "comfortable"), ("sporty", "sporty"),
-                     ("cheap", "economical"), ("luxury", "luxury")):
+        for w, c in (
+            ("comfortable", "comfortable"),
+            ("comfort", "comfortable"),
+            ("sporty", "sporty"),
+            ("cheap", "economical"),
+            ("luxury", "luxury"),
+        ):
             if w in t:
                 pref["comfort"] = c
                 break
@@ -298,6 +393,7 @@ class ScriptedLLM:
             pref["budget_total"] = float(budget.group(1))
         if pref:
             f["preferences"] = pref
+
         fl = re.search(r"\b([A-Z]{2}\s?\d{3,4})\b", text)
         if fl:
             f["flight_number"] = fl.group(1)
@@ -311,6 +407,7 @@ class ScriptedLLM:
             trip_soft["party"] = "couple with a " + pets[0]
         if trip_soft:
             f["trip"] = trip_soft
+
         for cls in ("convertible", "suv", "electric", "wagon", "van"):
             if re.search(rf"\b{cls}\b", t):
                 f["vehicle_class"] = {"suv": "SUV"}.get(cls, cls.title())
@@ -341,25 +438,49 @@ class ScriptedLLM:
             if m.get("role") == "tool" and m.get("name") in ("select_vehicle", "get_recommendations"):
                 try:
                     return json.loads(m["content"]).get("recommendations") or []
-                except (json.JSONDecodeError, AttributeError):
+                except (json.JSONDecodeError, AttributeError, TypeError):
                     return []
         return []
 
     @staticmethod
     def _offered(recs: list[dict]) -> list[dict]:
         """The (at most two) paid recommendations the scripted agent actually spoke about."""
-        return [r for r in recs if r.get("needs_yes") and (r.get("action") or {}).get("kind")
-                in ("add_addon", "select_mileage")][:2]
+        return [
+            r
+            for r in recs
+            if r.get("needs_yes") and (r.get("action") or {}).get("kind") in ("add_addon", "select_mileage")
+        ][:2]
+
+    @staticmethod
+    def _extract_tag_json(sysmsg: str, tag: str, default: Any) -> Any:
+        m = re.search(rf"<{re.escape(tag)}>(.*?)</{re.escape(tag)}>", sysmsg, re.S)
+        if not m:
+            return default
+        try:
+            return json.loads(m.group(1))
+        except json.JSONDecodeError:
+            return default
 
     # ------------------------------------------------------------------ dialogue policy
-    async def stream(self, messages: list[dict], tools: list[dict], model: str | None = None) -> AsyncIterator[LLMEvent]:
+    async def stream(
+        self,
+        messages: list[dict],
+        tools: list[dict],
+        model: str | None = None,
+    ) -> AsyncIterator[LLMEvent]:
         await asyncio.sleep(0.15 * self.latency)  # fake time-to-first-token
-        sysmsg = messages[0]["content"]
-        trip = json.loads(re.search(r"<trip>(.*?)</trip>", sysmsg, re.S).group(1))
-        missing = json.loads(re.search(r"<missing>(.*?)</missing>", sysmsg, re.S).group(1))
-        last_user = max(i for i, m in enumerate(messages) if m["role"] == "user")
-        turn = messages[last_user + 1:]
-        user_text = messages[last_user]["content"]
+        sysmsg = (messages[0].get("content") if messages and messages[0].get("role") == "system" else "") or ""
+        trip = self._extract_tag_json(sysmsg, "trip", {})
+        missing = self._extract_tag_json(sysmsg, "missing", [])
+
+        user_indices = [i for i, m in enumerate(messages) if m.get("role") == "user"]
+        if not user_indices:
+            async for e in self._say("Okay."):
+                yield e
+            return
+        last_user = user_indices[-1]
+        turn = messages[last_user + 1 :]
+        user_text = messages[last_user].get("content") or ""
         low = user_text.lower()
 
         # ---- first step of the turn
@@ -372,25 +493,35 @@ class ScriptedLLM:
                         yield e
                     cfg: dict = {}
                     for r in recs:
-                        a = r["action"]
-                        if a["kind"] == "select_mileage":
+                        a = r.get("action") or {}
+                        if a.get("kind") == "select_mileage":
                             cfg["mileage"] = "unlimited"
-                        else:
+                        elif a.get("code"):
                             cfg.setdefault("addons", []).append(a["code"])
-                    yield self._multi([("update_trip", {"accept_recommendations": [r["id"] for r in recs]}),
-                                       ("configure_booking", cfg)])
+                    yield self._multi(
+                        [
+                            ("update_trip", {"accept_recommendations": [r["id"] for r in recs if r.get("id")]}),
+                            ("configure_booking", cfg),
+                        ]
+                    )
                     return
                 if re.fullmatch(NO, low) and not f:
                     async for e in self._say("No problem, leaving those out. "):
                         yield e
-                    yield self._multi([("update_trip", {"reject_recommendations": [r["id"] for r in recs]}),
-                                       ("configure_booking", {})])
+                    yield self._multi(
+                        [
+                            ("update_trip", {"reject_recommendations": [r["id"] for r in recs if r.get("id")]}),
+                            ("configure_booking", {}),
+                        ]
+                    )
                     return
             if trip.get("status") == "awaiting_confirmation" and not f:
                 async for e in self._say("Everything's ready. Just tap Confirm when you're happy."):
                     yield e
                 return
-            if trip.get("status") == "confirmed" and re.search(r"\b(pick ?up|where|keys|check.?in|documents|return)\b", low):
+            if trip.get("status") == "confirmed" and re.search(
+                r"\b(pick ?up|where|keys|check.?in|documents|return)\b", low
+            ):
                 yield self._multi([("get_journey_info", {})])
                 return
             if not f and re.fullmatch(YES, low) and "pickup_location" in missing:
@@ -401,9 +532,14 @@ class ScriptedLLM:
                     ack = f"Lovely. I'll focus on {f['preferences']['brands'][0]}s with room for everyone and the dog. "
                 async for e in self._say(ack):
                     yield e
-                calls = [("update_trip", f)]
+                calls: list[tuple[str, dict]] = [("update_trip", f)]
                 merged_missing = [m for m in missing if not f.get(m)]
-                if f.get("destination") or trip.get("destination") or trip.get("pickup_location") or f.get("pickup_location"):
+                if (
+                    f.get("destination")
+                    or trip.get("destination")
+                    or trip.get("pickup_location")
+                    or f.get("pickup_location")
+                ):
                     calls.append(("get_trip_context", {}))
                 if not merged_missing:
                     calls += [("search_vehicles", {}), ("get_recommendations", {})]
@@ -414,17 +550,25 @@ class ScriptedLLM:
             return
 
         # ---- follow-up steps (after tool results)
-        results = {m["name"]: json.loads(m["content"]) for m in turn if m["role"] == "tool"}
+        results: dict[str, dict] = {}
+        for m in turn:
+            if m.get("role") == "tool" and m.get("name"):
+                try:
+                    results[m["name"]] = json.loads(m["content"])
+                except (json.JSONDecodeError, TypeError):
+                    results[m["name"]] = {}
         names = set(results)
 
-        if names & {"configure_booking"}:
+        if "configure_booking" in names:
             r = results["configure_booking"]
             if r.get("error"):
                 async for e in self._say("Hmm, I couldn't finalise that. Let me know what you'd like to change."):
                     yield e
                 return
-            async for e in self._say(f"Here's the final summary: {r['total']} in total, payment at pickup. "
-                                     "Tap Confirm when you're happy."):
+            total = r.get("total", "the agreed amount")
+            async for e in self._say(
+                f"Here's the final summary: {total} in total, payment at pickup. Tap Confirm when you're happy."
+            ):
                 yield e
             return
 
@@ -437,8 +581,10 @@ class ScriptedLLM:
                 return
             recs = self._offered(r.get("recommendations") or [])
             if recs:
-                bits = [f"{x['title'].lower()} for about {round(x['cost_delta'] or 0)} euros" for x in recs]
-                async for e in self._say("I've held it for you. I'd also suggest " + " and ".join(bits) + ". Shall I add that?"):
+                bits = [f"{x['title'].lower()} for about {round(x.get('cost_delta') or 0)} euros" for x in recs]
+                async for e in self._say(
+                    "I've held it for you. I'd also suggest " + " and ".join(bits) + ". Shall I add that?"
+                ):
                     yield e
                 return
             yield self._multi([("configure_booking", {})])
@@ -450,7 +596,7 @@ class ScriptedLLM:
                 async for e in self._say("Sorry, I didn't catch those dates. Could you say them again?"):
                     yield e
                 return
-            if r["missing"]:
+            if r.get("missing"):
                 async for e in self._say(self._question(r["missing"])):
                     yield e
                 return
@@ -471,15 +617,22 @@ class ScriptedLLM:
             why = f", {pick['reasons'][0]}" if pick.get("reasons") else ""
             ctx = results.get("get_trip_context") or {}
             route = ctx.get("route") or {}
-            lead = f"It's about {route['duration_h']} hours to {route['to']}. " if route.get("duration_h") else ""
-            async for e in self._say(f"{lead}I'd go with the {pick['title']}{why}. That's {round(pick['total'])} euros. "):
+            lead = (
+                f"It's about {route['duration_h']} hours to {route['to']}. "
+                if route.get("duration_h") and route.get("to")
+                else ""
+            )
+            async for e in self._say(
+                f"{lead}I'd go with the {pick['title']}{why}. That's {round(pick.get('total') or 0)} euros. "
+            ):
                 yield e
             yield self._multi([("select_vehicle", {"offer_id": pick["offer_id"]})])
             return
 
         if "get_journey_info" in names:
             j = results["get_journey_info"]
-            async for e in self._say(j["pickup"]["instruction"]):
+            instruction = ((j.get("pickup") or {}).get("instruction")) if isinstance(j, dict) else None
+            async for e in self._say(instruction or "Your pickup details are ready."):
                 yield e
             return
 
@@ -490,11 +643,13 @@ class ScriptedLLM:
 def make_llm(cfg: Config):
     if cfg.llm_mode == "openai":
         missing = [
-            name for name, value in (
+            name
+            for name, value in (
                 ("LLM_BASE_URL", cfg.llm_base_url),
                 ("LLM_MODEL", cfg.llm_model),
                 ("LLM_API_KEY", cfg.llm_api_key),
-            ) if not value
+            )
+            if not value
         ]
         if missing:
             if len(missing) == 1:

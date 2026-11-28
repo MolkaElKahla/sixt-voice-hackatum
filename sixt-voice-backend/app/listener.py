@@ -7,10 +7,10 @@ background (ToolRuntime.prefetch). When the customer finishes, the main agent al
 search results are done or nearly done.
 
 Safety rules:
-  - Only fields that are still empty, or that this listener itself set earlier, are touched. Anything the main
+- Only fields that are still empty, or that this listener itself set earlier, are touched. Anything the main
     agent or the customer's UI edits is never overwritten.
-  - Only while the booking is still being collected (no quote/selection yet) and no turn is running.
-  - Best effort: any failure is swallowed; the normal turn works without it.
+- Only while the booking is still being collected (no quote/selection yet) and no turn is running.
+- Best effort: any failure is swallowed; the normal turn works without it.
 """
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ import json
 import logging
 import re
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
@@ -35,10 +35,25 @@ Keys: destination (where they drive to), pickup_location (SIXT branch/airport/ci
 Already known (do not repeat unchanged): {known}
 Transcript: {text}"""
 
+_FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE | re.MULTILINE)
+
+
+def _extract_json_object(raw: str) -> dict[str, Any]:
+    cleaned = _FENCE_RE.sub("", raw or "").strip()
+    decoder = json.JSONDecoder()
+    for idx, ch in enumerate(cleaned):
+        if ch == "{":
+            try:
+                obj, _ = decoder.raw_decode(cleaned[idx:])
+                if isinstance(obj, dict):
+                    return obj
+            except json.JSONDecodeError:
+                continue
+    return {}
+
 
 def _weekend(now: datetime) -> str:
     """Deterministic 'this weekend' so the small model never does calendar maths."""
-    from datetime import timedelta
     if now.weekday() >= 4:  # Fri evening .. Sun: start at the next full hour, end Sunday 18:00
         start = (now + timedelta(hours=1)).replace(minute=0, second=0, microsecond=0)
         sunday = now + timedelta(days=(6 - now.weekday()))
@@ -63,6 +78,7 @@ class ListenerAgent:
         self.done = ""
         self._worker: asyncio.Task | None = None
         self.owned: dict[str, Any] = {}
+        self.blocked: set[str] = set()
         self.runs = 0
         self.last_ms: int | None = None
 
@@ -95,6 +111,7 @@ class ListenerAgent:
         self.cancel()
         self.latest = self.done = ""
         self.owned.clear()
+        self.blocked.clear()
 
     async def _loop(self) -> None:
         try:
@@ -107,7 +124,8 @@ class ListenerAgent:
                 self.runs += 1
                 if fields:
                     await self._apply(fields)
-                await asyncio.sleep(self.MIN_GAP_S)
+                if self.latest != self.done:
+                    await asyncio.sleep(self.MIN_GAP_S)
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001 - best effort
@@ -115,21 +133,21 @@ class ListenerAgent:
 
     async def _extract(self, text: str) -> dict:
         s = self.s
-        now = datetime.now(ZoneInfo(s.cfg.timezone)).strftime("%A %Y-%m-%d %H:%M")
+        tz = ZoneInfo(s.cfg.timezone)
+        now_dt = datetime.now(tz)
+        now_str = now_dt.strftime("%A %Y-%m-%d %H:%M")
         known = {k: v for k, v in s.trip.draft_view().items() if v not in (None, "", [], {})}
-        prompt = PROMPT.format(now=now, weekend=_weekend(datetime.now(ZoneInfo(s.cfg.timezone))), known=json.dumps(known, ensure_ascii=False)[:600], text=text[-700:])
+        prompt = PROMPT.format(
+            now=now_str,
+            weekend=_weekend(now_dt),
+            known=json.dumps(known, ensure_ascii=False)[:600],
+            text=text[-700:],
+        )
         out = ""
         async for ev in s.llm.stream([{"role": "user", "content": prompt}], [], model=self.model):
             if ev.kind == "text":
                 out += ev.text
-        m = re.search(r"\{.*\}", out, re.S)
-        if not m:
-            return {}
-        try:
-            data = json.loads(m.group(0))
-        except json.JSONDecodeError:
-            return {}
-        return data if isinstance(data, dict) else {}
+        return _extract_json_object(out)
 
     def _current(self, path: str) -> Any:
         t = self.s.trip
@@ -137,6 +155,10 @@ class ListenerAgent:
             return t.travellers.adults
         if path == "children":
             return t.travellers.children
+        if path == "pets":
+            return getattr(t.travellers, "pets", None) or None
+        if path == "extras":
+            return getattr(t, "extras", None) or None
         if path == "brands":
             return t.preferences.brands or None
         if path == "comfort":
@@ -149,76 +171,129 @@ class ListenerAgent:
         s, t = self.s, self.s.trip
         if t.status != "collecting" or (s._task and not s._task.done()):
             return
+
+        tz = ZoneInfo(s.cfg.timezone)
+        now_aware = datetime.now(tz) - timedelta(minutes=5)
         patch: dict[str, Any] = {}
 
         def claim(path: str, val: Any) -> bool:
             if val in (None, "", [], {}):
                 return False
+            if path in self.blocked:
+                return False
             cur = self._current(path)
-            if cur not in (None, "", [], {}) and cur != self.owned.get(path):
-                return False  # set by someone else: hands off
+            if path in self.owned:
+                if cur != self.owned[path]:
+                    self.owned.pop(path, None)
+                    self.blocked.add(path)
+                    return False
+            elif cur not in (None, "", [], {}):
+                self.blocked.add(path)
+                return False
             if cur == val:
                 return False
             self.owned[path] = val
             return True
 
-        for k in ("destination", "pickup_location", "dropoff_location", "pickup_at", "dropoff_at", "vehicle_class",
-                  "transmission", "driver_age", "flight_number"):
+        for k in (
+            "destination",
+            "pickup_location",
+            "dropoff_location",
+            "pickup_at",
+            "dropoff_at",
+            "vehicle_class",
+            "transmission",
+            "driver_age",
+            "flight_number",
+        ):
             v = data.get(k)
             if k in ("pickup_at", "dropoff_at") and v:
                 try:
                     dt = datetime.fromisoformat(str(v))
                 except ValueError:
                     continue
-                if dt < datetime.now() - __import__("datetime").timedelta(minutes=5):
+                dt_aware = dt.replace(tzinfo=tz) if dt.tzinfo is None else dt.astimezone(tz)
+                if dt_aware < now_aware:
                     continue  # never book the past
-                v = dt.strftime("%Y-%m-%dT%H:%M")
-            if k == "driver_age" and v is not None:
+                v = dt_aware.strftime("%Y-%m-%dT%H:%M")
+            elif k == "driver_age" and v is not None:
                 try:
                     v = int(v)
                 except (TypeError, ValueError):
                     continue
+                if not (16 <= v <= 120):
+                    continue
             if claim(k, v):
                 patch[k] = v
+
         tv: dict[str, Any] = {}
         for k in ("adults", "children"):
-            v = data.get(k)
+            raw_v = data.get(k)
             try:
-                v = int(v) if v is not None else None
+                v = int(raw_v) if raw_v is not None else None
             except (TypeError, ValueError):
                 v = None
+            if v is not None and v < (1 if k == "adults" else 0):
+                continue
             if claim(k, v):
                 tv[k] = v
-        pets = [str(p).lower() for p in data.get("pets") or [] if p]
-        if pets:
+
+        pets = [str(p).strip().lower() for p in (data.get("pets") or []) if str(p).strip()]
+        if claim("pets", pets or None):
             tv["pets"] = pets
+
         if tv:
             patch["travellers"] = tv
+
         pref: dict[str, Any] = {}
-        brands = [str(b) for b in data.get("brands") or [] if b]
-        if claim("brands", brands):
+        brands = [str(b).strip() for b in (data.get("brands") or []) if str(b).strip()]
+        if claim("brands", brands or None):
             pref["brands"] = brands
-        if claim("comfort", data.get("comfort")):
-            pref["comfort"] = data["comfort"]
+
+        comfort = data.get("comfort")
+        if isinstance(comfort, str):
+            comfort = comfort.strip().lower()
+        if claim("comfort", comfort):
+            pref["comfort"] = comfort
+
         try:
             bt = float(data["budget_total"]) if data.get("budget_total") is not None else None
         except (TypeError, ValueError):
             bt = None
+        if bt is not None and bt <= 0:
+            bt = None
         if claim("budget_total", bt):
             pref["budget_total"] = bt
+
         if pref:
             patch["preferences"] = pref
-        extras = [str(e) for e in data.get("extras") or [] if e]
-        if extras:
+
+        extras = [str(e).strip().lower() for e in (data.get("extras") or []) if str(e).strip()]
+        if claim("extras", extras or None):
             patch["add_extras"] = extras
-        soft = {k: data[k] for k in ("purpose", "vibe") if data.get(k) and not getattr(t.trip, k, None)}
+
+        soft: dict[str, Any] = {}
+        for k in ("purpose", "vibe"):
+            val = data.get(k)
+            if isinstance(val, str) and val.strip() and not getattr(t, k, None) and claim(k, val.strip()):
+                soft[k] = val.strip()
         if soft:
             patch["trip"] = soft
+
         if not patch:
             return
+
         result = await s.tools.call("update_trip", patch)  # also kicks off search + context prefetch
-        log.info("listener applied %s -> %s", list(patch), result.get("working_on"))
-        await s._send({"type": "listening_update", "fields": list(patch), "working_on": result.get("working_on", []),
-                       "model": self.model, "ms": self.last_ms})
+        working_on = result.get("working_on", []) if isinstance(result, dict) else []
+        log.info("listener applied %s -> %s", list(patch), working_on)
+        await s._send(
+            {
+                "type": "listening_update",
+                "fields": list(patch),
+                "working_on": working_on,
+                "model": self.model,
+                "ms": self.last_ms,
+            }
+        )
         await s._send({"type": "draft", "draft": t.draft_view()})
         await s._send(s.trip_event())

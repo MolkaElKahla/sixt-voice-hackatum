@@ -51,7 +51,13 @@ def test_listener_never_overwrites_foreign_values_but_updates_its_own():
         assert s.trip.destination == "Paris"
         s.trip.destination = None
         await ag._apply({"destination": "Florence"})
-        await ag._apply({"destination": "Verona"})  # own earlier guess may be corrected
+        await ag._apply({"destination": "Verona"})
+        assert s.trip.destination is None
+        await s.close()
+
+        s, ag = _agent({"destination": "Rome"})
+        await ag._apply({"destination": "Rome"})
+        await ag._apply({"destination": "Verona"})  # own provisional guess may be corrected
         assert s.trip.destination == "Verona"
         await s.close()
     run(go())

@@ -51,29 +51,29 @@ def score(offer: Offer, trip: TripState, *, min_total: float, median_total: floa
     pets = bool(trip.travellers.pets)
     comfort = (trip.preferences.comfort or trip.trip.vibe or "").lower()
     need = luggage_need(trip)
-    if offer.bags >= need:
-        s += 20
-        why.append(f"room for {offer.bags} bags" + (" plus the dog" if pets else ""))
-    else:
-        s -= 15 * (need - offer.bags)
+    if offer.bags > 0:
+        if offer.bags >= need:
+            s += 20
+            why.append(f"SIXT lists capacity for {offer.bags} bags")
+        else:
+            s -= 15 * (need - offer.bags)
+            why.append(f"SIXT lists capacity for {offer.bags} bags; luggage space is a trade-off")
     if pets:
         bonus = {"wagon": 25, "suv": 18, "van": 15, "sedan": 0, "coupe": -20, "convertible": -40}.get(offer.bucket, 0)
         s += bonus
-        if offer.bucket == "wagon":
-            why.append("estate boot is easy for a dog to get in and out of")
-        elif offer.bucket == "suv":
-            why.append("SUV boot works well for a dog")
+        pet_label = "dog" if "dog" in trip.travellers.pets else "pet"
+        why.append(f"a {pet_label} is travelling; luggage capacity is considered, but physical fit is unverified")
     if "comfort" in comfort or "relax" in comfort or "spacious" in comfort:
         s += {"wagon": 15, "suv": 15, "sedan": 8, "van": 5, "coupe": -5, "convertible": -10}.get(offer.bucket, 0)
         if offer.transmission == "automatic":
             s += 5
-        if offer.bags <= 2:
+        if 0 < offer.bags <= 2:
             s -= 15
     if ("sport" in comfort or "fun" in comfort) and not trip.travellers.children:
         s += {"convertible": 20, "coupe": 20}.get(offer.bucket, 0)
     if trip.travellers.children and offer.bucket in ("convertible", "coupe"):
         s -= 60  # a baby seat / kids need a proper back seat and boot
-    if "econom" in comfort or "cheap" in comfort or "budget" in comfort:
+    if offer.total > 0 and ("econom" in comfort or "cheap" in comfort or "budget" in comfort):
         s -= (offer.total - min_total) / max(min_total, 1) * 40
     cls = (trip.vehicle_class or "").lower()
     if cls and offer.bucket in CLASS_TO_BUCKETS.get(cls, []):
@@ -85,11 +85,12 @@ def score(offer: Offer, trip: TripState, *, min_total: float, median_total: floa
         s += 15
         why.append("all-wheel drive for the snow")
     # price: cheaper is better, and absurd outliers (an M5 at 10x) are pushed down unless luxury was asked for
-    s -= (offer.total - min_total) / max(min_total, 1) * 15
-    if offer.total > 2.5 * median_total and "lux" not in comfort:
-        s -= 60
+    if offer.total > 0:
+        s -= (offer.total - min_total) / max(min_total, 1) * 15
+        if offer.total > 2.5 * median_total and "lux" not in comfort:
+            s -= 60
     budget = trip.preferences.budget_total
-    if budget is not None and offer.total > budget:
+    if budget is not None and offer.total > 0 and offer.total > budget:
         s -= 60
         why.append("over your budget")
     if trip.preferences.brands and brand_matches(offer.brand, trip.preferences.brands):
@@ -102,29 +103,67 @@ def rank(offers: list[Offer], trip: TripState, *, snow: bool = False, top: int =
     party = trip.party_size() or 1
     pool = [o for o in offers if o.seats >= party]
     if trip.transmission:
-        pool = [o for o in pool if (o.transmission or "").lower() == trip.transmission] or pool
+        pool = [o for o in pool if (o.transmission or "").lower() == trip.transmission]
     brands = trip.preferences.brands
     brand_pool = [o for o in pool if brand_matches(o.brand, brands)] if brands else pool
     if brands and not brand_pool:
-        notes.append(f"no {'/'.join(brands)} available for these dates; showing the closest alternatives")
-        brand_pool = pool
+        notes.append(f"no {'/'.join(brands)} available for these dates; ask before searching other makes")
+        return {
+            "primary": [],
+            "convertibles": [],
+            "recommendation": None,
+            "brand_alternatives_available": len(pool),
+            "requires_brand_permission": bool(pool),
+            "notes": notes,
+            "brand_matches": 0,
+            "considered": len(offers),
+        }
     if not brand_pool:
         return {"primary": [], "convertibles": [], "notes": notes or ["nothing available for these dates"],
-                "brand_matches": 0, "considered": len(offers)}
+                "brand_matches": 0 if brands else None, "considered": len(offers),
+                "brand_alternatives_available": 0, "requires_brand_permission": False,
+                "recommendation": None}
 
-    totals = [o.total for o in brand_pool]
-    min_total, median_total = min(totals), statistics.median(totals)
+    totals = [o.total for o in brand_pool if o.total > 0]
+    min_total = min(totals) if totals else 1.0
+    median_total = statistics.median(totals) if totals else 1.0
     scored = []
     for o in brand_pool:
         sc, why = score(o, trip, min_total=min_total, median_total=median_total, snow=snow)
         scored.append((sc, o, why))
-    scored.sort(key=lambda x: (-x[0], x[1].total))
+    scored.sort(key=lambda x: (-x[0], x[1].total if x[1].total > 0 else float("inf")))
     wants_convertible = (trip.vehicle_class or "").lower() == "convertible" and not trip.travellers.children
     primary = [(sc, o, why) for sc, o, why in scored if wants_convertible or o.bucket != "convertible"]
-    convertibles = sorted([o for o in brand_pool if o.bucket == "convertible"], key=lambda o: o.total)
+    convertibles = sorted(
+        [o for o in brand_pool if o.bucket == "convertible"],
+        key=lambda o: o.total if o.total > 0 else float("inf"),
+    )
+    selected = primary[0][1] if primary else None
+    recommendation = None
+    if selected:
+        recommendation = {
+            "offer_id": selected.offer_id,
+            "title": f"{selected.title} or similar",
+            "evidence": [
+                {"factor": "brand", "value": selected.brand, "source": "SIXT offer"},
+                {"factor": "seating_capacity", "value": selected.seats, "unit": "seats", "source": "SIXT offer"},
+                *([{"factor": "listed_luggage_capacity", "value": selected.bags,
+                    "unit": "SIXT-listed bags", "source": "SIXT offer"}] if selected.bags > 0 else []),
+                *([{"factor": "rental_total", "value": round(selected.total, 2),
+                    "currency": selected.currency, "source": "SIXT offer"}] if selected.total > 0 else []),
+            ],
+            "caveats": (
+                ["Pet acceptance and physical fit are unverified; check the rental policy and vehicle dimensions."]
+                if trip.travellers.pets else []
+            ) + (["A reliable bag-capacity figure is not present in this offer."]
+                 if selected.bags <= 0 else []),
+        }
     return {
         "primary": [{**o.compact(), "score": sc, "reasons": why} for sc, o, why in primary[:top]],
         "convertibles": [o.compact() for o in convertibles[:2]],
+        "recommendation": recommendation,
+        "brand_alternatives_available": 0,
+        "requires_brand_permission": False,
         "notes": notes,
         "brand_matches": len([o for o in pool if brand_matches(o.brand, brands)]) if brands else None,
         "considered": len(offers),

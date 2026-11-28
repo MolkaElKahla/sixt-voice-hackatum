@@ -51,12 +51,18 @@ class SessionManager:
             return s
 
     async def create(self, profile: Optional[dict] = None, session_id: Optional[str] = None) -> VoiceSession:
-        if session_id:
-            existing = await self.get(session_id)
-            if existing:
-                return existing
-        s = self._new(session_id, profile)
         async with self._lock:
+            if session_id:
+                existing = self.live.get(session_id)
+                if existing:
+                    return existing
+                state = self.store.load_session(session_id)
+                if state is not None:
+                    s = self._new(session_id, state.get("profile"))
+                    s.load_state(state)
+                    self.live[session_id] = s
+                    return s
+            s = self._new(session_id, profile)
             self.live[s.session_id] = s
         s._persist()
         return s

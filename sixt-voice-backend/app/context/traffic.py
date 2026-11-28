@@ -11,7 +11,16 @@ from typing import Optional
 def simulated(depart_at: Optional[str], typical_min: Optional[int], outbound_from_city: bool = True) -> Optional[dict]:
     if not depart_at or not typical_min:
         return None
-    t = datetime.fromisoformat(depart_at)
+    try:
+        typical = int(typical_min)
+    except (TypeError, ValueError):
+        return None
+    if typical <= 0:
+        return None
+    try:
+        t = datetime.fromisoformat(depart_at)
+    except (TypeError, ValueError):
+        return None
     wd, h, winter = t.weekday(), t.hour, t.month in (12, 1, 2, 3)
     level, delay, window, why = "normal", 0, None, "no usual congestion at that time"
     if wd == 4 and 14 <= h <= 19:
@@ -22,7 +31,7 @@ def simulated(depart_at: Optional[str], typical_min: Optional[int], outbound_fro
         level, delay, window, why = "moderate", 25, (7, 11), "Saturday-morning ski traffic towards the Alps"
     elif wd < 5 and (7 <= h <= 9 or 16 <= h <= 18):
         level, delay, window, why = "moderate", 15, (7, 9) if h < 12 else (16, 18), "weekday rush hour"
-    out = {"typical_min": typical_min, "expected_delay_min": delay, "expected_min": typical_min + delay,
+    out = {"typical_min": typical, "expected_delay_min": delay, "expected_min": typical + delay,
            "level": level, "reason": why, "source": "simulated"}
     if window and delay >= 25:
         earlier = t.replace(hour=window[0], minute=0) - timedelta(minutes=30)

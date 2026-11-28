@@ -327,6 +327,70 @@ def test_confirm_rejects_a_different_total():
     run(go())
 
 
+def test_confirm_requires_explicit_required_terms():
+    async def go():
+        from app.sixt.base import Term
+
+        s, _ = await _ready_session()()
+        s.tools.summary.terms = [Term(consent_id="REQUIRED_TERMS", required=True)]
+
+        rejected = await s.confirm(consent_ids=[])
+        assert "REQUIRED_TERMS" in rejected["error"]
+        assert s.trip.status == "awaiting_confirmation"
+        assert not s.backend.confirm_calls
+
+        accepted = await s.confirm(consent_ids=["REQUIRED_TERMS"])
+        assert accepted["confirmation_number"]
+        assert len(s.backend.confirm_calls) == 1
+    run(go())
+
+
+def test_concurrent_confirm_requests_only_confirm_once():
+    async def go():
+        s, _ = await _ready_session(latency=0.1)()
+        first, second = await asyncio.gather(s.confirm(), s.confirm())
+        assert first["confirmation_number"]
+        assert "error" in second
+        assert len(s.backend.confirm_calls) == 1
+    run(go())
+
+
+def test_changing_brand_after_summary_discards_old_booking():
+    async def go():
+        s, _ = await _ready_session()()
+        result = await s.tools.call("update_trip", {"preferences": {"brands": ["Audi"]}})
+        assert result["invalidated"]
+        assert s.trip.status == "collecting"
+        assert s.trip.draft_booking_id is None
+        assert "error" in await s.confirm()
+    run(go())
+
+
+def test_stale_offer_cannot_be_selected_after_brand_preference_changes():
+    async def go():
+        s, _ = make_session()
+        await s.tools.call("update_trip", {
+            "pickup_location": "Munich Airport",
+            "destination": "Florence",
+            "pickup_at": "2099-12-05T10:00",
+            "dropoff_at": "2099-12-07T18:00",
+            "preferences": {"brands": ["BMW"]},
+        })
+        results = await s.tools.call("search_vehicles", {})
+        stale_id = results["offers"][0]["offer_id"]
+        await s.tools.call("update_trip", {"preferences": {"brands": ["Porsche"]}})
+
+        selected = await s.tools.call("select_vehicle", {"offer_id": stale_id})
+        assert "error" in selected
+        assert s.trip.selected_offer_id is None
+        assert s.tools.ranked["requires_brand_permission"]
+        await s.tools.call("update_trip", {"preferences": {"brands": []}})
+        broader = await s.tools.call("search_vehicles", {})
+        assert broader["offers"]
+        await s.close()
+    run(go())
+
+
 def test_confirm_falls_back_to_simulated_when_sixt_rejects():
     async def go():
         s, ev = await _ready_session()()
@@ -336,6 +400,15 @@ def test_confirm_falls_back_to_simulated_when_sixt_rejects():
         assert s.trip.reservation["simulated"] is True
         confirmed = next(e for e in ev if e["type"] == "confirmed")
         assert confirmed["simulated"]
+    run(go())
+
+
+def test_confirm_event_includes_reservation_source():
+    async def go():
+        s, ev = await _ready_session()()
+        await s.confirm()
+        confirmed = next(e for e in ev if e["type"] == "confirmed")
+        assert confirmed["source"] == "mock"
     run(go())
 
 

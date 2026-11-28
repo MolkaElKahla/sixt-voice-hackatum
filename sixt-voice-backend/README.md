@@ -19,7 +19,7 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }   # defaults = fully 
 ```
 macOS/Linux: `python3 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt`, then the same commands.
 
-- **Server:** `ws://<host>:8000/ws`, `http://<host>:8000/v1/...`, the browser demo at `http://<host>:8000/`, and `GET /health`.
+- **Server:** `ws://<host>:8000/ws`, `http://<host>:8000/v1/...`, the browser demo at `http://<host>:8000/`, the session-backed trip dashboard at `http://<host>:8000/trip`, and `GET /health`. The browser resumes the same journey and replays missed events after reconnect; check-in, parking assignment, AR guidance and key controls are explicitly demo-only.
 - **CLI against the server:** `python cli.py --ws ws://localhost:8000/ws`.
 
 ### Go live (real SIXT, real LLM, real weather/routes)
@@ -51,17 +51,18 @@ Start the server live, or use `cli.py`. In the CLI, `/advance <moment>` jumps th
 
 1. *"I'm going to Italy this weekend with my boyfriend and my dog. I only drive BMW. Find me something comfortable."*
    - It extracts the destination, Fri–Sun, 2 adults, the dog, brand BMW (a hard filter) and comfort.
+   - If BMW is unavailable, it shows no other make as a recommendation; it asks permission before broadening the search.
    - It assumes your home branch and says so, or asks **one** grouped question.
    - Weather and route checks are already running.
 2. *"Munich Airport, we're heading to Florence."*
    - **Real route:** about 689 km and 7.5 h, DE → AT → IT, up to about 1,370 m (Brenner), with real weather.
-   - **Real SIXT offers:** it picks the **BMW 520 Touring** ("estate boot is easy for a dog"), with one alternative.
+   - **Real SIXT offers:** it ranks the **BMW 520 Touring** using listed vehicle facts and explains that pet acceptance and physical fit must be verified.
    - **Evidence-based suggestions:**
      - Winter equipment: the Italian and Austrian winter rules apply.
      - Unlimited km: €2.55 against roughly €270 of per-km overage on a 1,500 km trip.
      - Cross-border driving: €28.27.
      - An additional driver for a 7.5-hour drive.
-     - With sunshine (`WEATHER_OVERRIDE=sunny`), the **BMW 2er Cabrio** for about €13 more, with an honest caveat about boot space for the dog.
+     - With sunshine (`WEATHER_OVERRIDE=sunny`), the **BMW 2er Cabrio** for about €13 more, with a caveat that pet acceptance and physical fit are unverified.
 3. *"Take the BMW, add cross-border and unlimited kilometres."*
    - A real SIXT booking draft and the real final summary: exact total, price lines, terms, pay at pickup.
 4. **Tap Confirm (or `/confirm`):** the real `ConfirmBooking` runs, falling back to a reservation flagged as simulated.

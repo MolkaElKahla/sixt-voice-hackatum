@@ -108,18 +108,20 @@
 
   // keep the confirmed booking so the "My trip" page shows the real reservation
   let lastTrip = null;
-  function saveBooking(confirmation) {
+  function saveBooking(confirmation, simulated, source) {
     if (!lastTrip) return;
     const o = lastTrip.selected_offer || {};
     localStorage.setItem("sixt-booking", JSON.stringify({
       confirmation: confirmation || lastTrip.confirmation_number || null,
+      status: "confirmed",
+      simulated: !!simulated,
+      source: source || null,
       offer: { title: o.title, subtitle: o.subtitle, brand: o.brand, bucket: o.bucket, body_style: o.body_style,
                transmission: o.transmission, seats: o.seats, bags: o.bags, image_url: o.image_url, images: o.images },
       pickup_location: lastTrip.pickup_location, dropoff_location: lastTrip.dropoff_location,
       pickup_at: lastTrip.pickup_at, dropoff_at: lastTrip.dropoff_at, destination: lastTrip.destination,
       total: lastTrip.summary?.total_display || null,
     }));
-    localStorage.removeItem("sixt-trip");
   }
 
 
@@ -178,7 +180,7 @@
     try {
       inspect(ev);
       if (ev.type === "trip" && ev.trip) lastTrip = ev.trip;
-      if (ev.type === "confirmed") saveBooking(ev.confirmation_number);
+      if (ev.type === "confirmed") saveBooking(ev.confirmation_number, ev.simulated, ev.source);
       if (ev.type === "offers") renderOffers(ev);
       else if (ev.type === "context") renderContext(ev);
       else if (ev.type === "ready" || (ev.type === "draft" && !ev.draft?.pickup_location && !ev.draft?.destination)) {
@@ -187,5 +189,10 @@
     } catch (e) { console.error("ui", e); }
     return base(ev);
   };
-  document.getElementById("reset")?.addEventListener("click", () => { carsWrap.hidden = true; chipsEl.replaceChildren(); });
+  document.getElementById("reset")?.addEventListener("click", () => {
+    carsWrap.hidden = true;
+    chipsEl.replaceChildren();
+    const sid = localStorage.getItem("sixt-session-id");
+    if (sid) localStorage.removeItem(`sixt-trip-progress:${sid}`);
+  });
 })();

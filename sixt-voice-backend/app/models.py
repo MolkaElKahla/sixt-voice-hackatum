@@ -10,8 +10,9 @@ existing app keeps rendering while new fields are added alongside.
 """
 from __future__ import annotations
 
+import math
 from datetime import datetime
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field
 
@@ -29,14 +30,46 @@ SCALAR_FIELDS = (
     "flight_number",
 )
 # Changing any of these after a vehicle was selected discards the SIXT booking draft.
-BOOKING_AFFECTING = {"pickup_location", "dropoff_location", "pickup_at", "dropoff_at", "vehicle_class",
-                     "transmission", "driver_age", "brands"}
+BOOKING_AFFECTING = {
+    "pickup_location",
+    "dropoff_location",
+    "pickup_at",
+    "dropoff_at",
+    "vehicle_class",
+    "transmission",
+    "driver_age",
+    "brands",
+}
 # Changing these only needs a re-search (destination changes route/weather, not the booking).
 SEARCH_AFFECTING = BOOKING_AFFECTING | {"passengers", "travellers", "comfort", "budget_total", "ev"}
 
 Status = Literal["collecting", "quoted", "awaiting_confirmation", "confirmed"]
-Stage = Literal["discovery", "planning", "research", "recommendation", "configuration", "booking",
-                "preparation", "pickup", "on_trip", "return", "completed"]
+Stage = Literal[
+    "discovery",
+    "planning",
+    "research",
+    "recommendation",
+    "configuration",
+    "booking",
+    "preparation",
+    "pickup",
+    "on_trip",
+    "return",
+    "completed",
+]
+
+
+def _parse_strict_int(raw: Any) -> Optional[int]:
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        return raw
+    if isinstance(raw, str):
+        s = raw.strip()
+        if not s:
+            return None
+        return int(s)
+    return int(raw)
 
 
 class TripProfile(BaseModel):
@@ -118,15 +151,22 @@ class TripState(BaseModel):
 
     def apply(self, fields: dict) -> dict:
         """Merge fields from the LLM. Returns {changed, errors, invalidated}."""
+        if not isinstance(fields, dict):
+            return {"changed": [], "errors": ["fields must be a dictionary"], "invalidated": False}
+
         if self.status == "confirmed":
             allowed = {"trip", "flight_number", "destination"}  # journey info can still evolve
-            if set(k for k, v in fields.items() if v not in (None, "", [], {})) - allowed:
-                return {"changed": [], "errors": ["booking already confirmed; changes need a new booking"],
-                        "invalidated": False}
+            non_empty_keys = {k for k, v in fields.items() if v not in (None, "", [], {})}
+            if non_empty_keys - allowed:
+                return {
+                    "changed": [],
+                    "errors": ["booking already confirmed; changes need a new booking"],
+                    "invalidated": False,
+                }
 
         changed: list[str] = []
         errors: list[str] = []
-        clean: dict = {}
+        clean: dict[str, Any] = {}
 
         for key in SCALAR_FIELDS:
             val = fields.get(key)
@@ -134,31 +174,50 @@ class TripState(BaseModel):
                 continue
             if key in ("pickup_at", "dropoff_at"):
                 try:
-                    val = datetime.fromisoformat(str(val)).strftime("%Y-%m-%dT%H:%M")
+                    val = datetime.fromisoformat(str(val).strip()).strftime("%Y-%m-%dT%H:%M")
                 except ValueError:
                     errors.append(f"{key} must be ISO 8601 local time like 2026-12-04T10:00")
                     continue
             elif key == "transmission":
-                val = str(val).lower()
+                val = str(val).strip().lower()
                 if val not in ("automatic", "manual"):
                     errors.append("transmission must be 'automatic' or 'manual'")
                     continue
             elif key in ("driver_age", "passengers"):
                 try:
-                    val = int(val)
+                    parsed_int = _parse_strict_int(val)
+                    if parsed_int is None:
+                        raise ValueError
+                    val = parsed_int
                 except (ValueError, TypeError):
                     errors.append(f"{key} must be an integer")
                     continue
+                if key == "driver_age" and not (18 <= val <= 99):
+                    errors.append("driver_age must be between 18 and 99")
+                    continue
+                if key == "passengers" and not (1 <= val <= 20):
+                    errors.append("passengers must be between 1 and 20")
+                    continue
             elif isinstance(val, str):
                 val = val.strip()
+                if not val:
+                    continue
             clean[key] = val
 
-        p = clean.get("pickup_at", self.pickup_at)
-        d = clean.get("dropoff_at", self.dropoff_at)
-        if p and d and datetime.fromisoformat(d) <= datetime.fromisoformat(p):
-            errors.append("dropoff_at must be after pickup_at; times not updated")
-            clean.pop("pickup_at", None)
-            clean.pop("dropoff_at", None)
+        p_str = clean.get("pickup_at", self.pickup_at)
+        d_str = clean.get("dropoff_at", self.dropoff_at)
+        if p_str and d_str:
+            try:
+                p_dt = datetime.fromisoformat(str(p_str))
+                d_dt = datetime.fromisoformat(str(d_str))
+                if d_dt <= p_dt:
+                    errors.append("dropoff_at must be after pickup_at; times not updated")
+                    clean.pop("pickup_at", None)
+                    clean.pop("dropoff_at", None)
+            except ValueError:
+                errors.append("pickup_at and dropoff_at must be valid ISO 8601 local times")
+                clean.pop("pickup_at", None)
+                clean.pop("dropoff_at", None)
 
         for key, val in clean.items():
             if getattr(self, key) != val:
@@ -166,49 +225,70 @@ class TripState(BaseModel):
                 changed.append(key)
 
         for e in fields.get("add_extras") or []:
-            if e not in self.extras:
-                self.extras.append(e)
+            extra = str(e).strip().lower()
+            if extra and extra not in self.extras:
+                self.extras.append(extra)
                 changed.append("extras")
         for e in fields.get("remove_extras") or []:
-            if e in self.extras:
-                self.extras.remove(e)
+            extra = str(e).strip().lower()
+            if extra in self.extras:
+                self.extras.remove(extra)
                 changed.append("extras")
 
-        tv = fields.get("travellers") or {}
+        tv = fields.get("travellers")
         if isinstance(tv, dict):
             for k in ("adults", "children"):
                 if tv.get(k) is not None:
                     try:
-                        v = int(tv[k])
+                        v = _parse_strict_int(tv[k])
+                        if v is None:
+                            raise ValueError
                     except (TypeError, ValueError):
                         errors.append(f"travellers.{k} must be an integer")
+                        continue
+                    if k == "adults" and not (1 <= v <= 20):
+                        errors.append("travellers.adults must be between 1 and 20")
+                        continue
+                    if k == "children" and not (0 <= v <= 20):
+                        errors.append("travellers.children must be between 0 and 20")
                         continue
                     if getattr(self.travellers, k) != v:
                         setattr(self.travellers, k, v)
                         changed.append("travellers")
             for age in tv.get("child_ages") or []:
-                if isinstance(age, int) and age not in self.travellers.child_ages:
-                    self.travellers.child_ages.append(age)
-                    changed.append("travellers")
+                parsed_age = _parse_strict_int(age)
+                if parsed_age is not None and 0 <= parsed_age <= 17:
+                    if parsed_age not in self.travellers.child_ages:
+                        self.travellers.child_ages.append(parsed_age)
+                        changed.append("travellers")
+                elif parsed_age is not None:
+                    errors.append("traveller child ages must be between 0 and 17")
             for pet in tv.get("pets") or []:
-                pet = str(pet).lower().strip()
-                if pet and pet not in self.travellers.pets:
-                    self.travellers.pets.append(pet)
+                pet_clean = str(pet).strip().lower()
+                if pet_clean and pet_clean not in self.travellers.pets:
+                    self.travellers.pets.append(pet_clean)
                     changed.append("travellers")
 
-        pref = fields.get("preferences") or {}
+        pref = fields.get("preferences")
         if isinstance(pref, dict):
             if pref.get("brands") is not None:
                 brands = [str(b).strip() for b in pref["brands"] if str(b).strip()]
                 if [b.lower() for b in brands] != [b.lower() for b in self.preferences.brands]:
                     self.preferences.brands = brands
                     changed.append("brands")
-            if pref.get("comfort") and pref["comfort"] != self.preferences.comfort:
-                self.preferences.comfort = str(pref["comfort"])
-                changed.append("comfort")
+            if pref.get("comfort") is not None:
+                comfort_val = str(pref["comfort"]).strip().lower()
+                if comfort_val and comfort_val != self.preferences.comfort:
+                    self.preferences.comfort = comfort_val
+                    changed.append("comfort")
             if pref.get("budget_total") is not None:
                 try:
-                    b = float(pref["budget_total"])
+                    raw_budget = pref["budget_total"]
+                    if isinstance(raw_budget, bool):
+                        raise ValueError
+                    b = float(raw_budget)
+                    if not math.isfinite(b) or b < 0:
+                        raise ValueError
                     if b != self.preferences.budget_total:
                         self.preferences.budget_total = b
                         changed.append("budget_total")
@@ -218,24 +298,33 @@ class TripState(BaseModel):
                 self.preferences.ev = bool(pref["ev"])
                 changed.append("ev")
 
-        trip = fields.get("trip") or {}
-        for k in ("purpose", "vibe", "party", "luggage"):
-            if trip.get(k):
-                setattr(self.trip, k, trip[k])
-        for n in trip.get("notes") or []:
-            if n not in self.trip.notes:
-                self.trip.notes.append(n)
+        trip_patch = fields.get("trip")
+        if isinstance(trip_patch, dict):
+            for k in ("purpose", "vibe", "party", "luggage"):
+                val = trip_patch.get(k)
+                if isinstance(val, str) and val.strip():
+                    setattr(self.trip, k, val.strip())
+            for n in trip_patch.get("notes") or []:
+                note = str(n).strip()
+                if note and note not in self.trip.notes:
+                    self.trip.notes.append(note)
 
         for rid in fields.get("reject_recommendations") or []:
-            if rid not in self.rejected_recommendations:
-                self.rejected_recommendations.append(rid)
-            if rid in self.accepted_recommendations:
-                self.accepted_recommendations.remove(rid)
+            rid_str = str(rid).strip()
+            if not rid_str:
+                continue
+            if rid_str not in self.rejected_recommendations:
+                self.rejected_recommendations.append(rid_str)
+            if rid_str in self.accepted_recommendations:
+                self.accepted_recommendations.remove(rid_str)
         for rid in fields.get("accept_recommendations") or []:
-            if rid not in self.accepted_recommendations:
-                self.accepted_recommendations.append(rid)
-            if rid in self.rejected_recommendations:
-                self.rejected_recommendations.remove(rid)
+            rid_str = str(rid).strip()
+            if not rid_str:
+                continue
+            if rid_str not in self.accepted_recommendations:
+                self.accepted_recommendations.append(rid_str)
+            if rid_str in self.rejected_recommendations:
+                self.rejected_recommendations.remove(rid_str)
 
         invalidated = False
         if set(changed) & BOOKING_AFFECTING and self.status in ("quoted", "awaiting_confirmation"):
@@ -261,28 +350,37 @@ class TripState(BaseModel):
     # ------------------------------------------------------------------
     def draft_view(self) -> dict:
         """Compact, legacy-compatible card (also injected into the LLM prompt)."""
-        d = self.model_dump(exclude_none=True, exclude={"selected_offer", "booking_options", "summary",
-                                                        "reservation", "booking_config"})
-        d["trip"] = {k: v for k, v in d["trip"].items() if v}
-        if not d["trip"]:
-            d.pop("trip")
-        tv = {k: v for k, v in d.pop("travellers").items() if v}
-        if tv:
-            d["travellers"] = tv
-        pref = {k: v for k, v in d.pop("preferences").items() if v not in (None, [], "")}
-        if pref:
-            d["preferences"] = pref
+        d = self.model_dump(
+            exclude_none=True,
+            exclude={"selected_offer", "booking_options", "summary", "reservation", "booking_config"},
+        )
+        if isinstance(d.get("trip"), dict):
+            d["trip"] = {k: v for k, v in d["trip"].items() if v}
+            if not d["trip"]:
+                d.pop("trip")
+        if isinstance(d.get("travellers"), dict):
+            tv = {k: v for k, v in d.pop("travellers").items() if v}
+            if tv:
+                d["travellers"] = tv
+        if isinstance(d.get("preferences"), dict):
+            pref = {k: v for k, v in d.pop("preferences").items() if v not in (None, [], "")}
+            if pref:
+                d["preferences"] = pref
         for k in ("extras", "accepted_recommendations", "rejected_recommendations"):
             if not d.get(k):
                 d.pop(k, None)
-        if d.get("quote"):
+        if isinstance(d.get("quote"), dict):
             q = d["quote"]
             d["quote"] = {"total": q.get("total"), "currency": q.get("currency"), "offer": q.get("offer_summary")}
         if self.booking_config:
             d["booking_config"] = self.booking_config
-        if self.summary:
-            d["summary"] = {"total": self.summary.get("total_display"), "add_ons": self.summary.get("add_ons"),
-                            "mileage": self.summary.get("mileage"), "protection": self.summary.get("protection")}
+        if isinstance(self.summary, dict):
+            d["summary"] = {
+                "total": self.summary.get("total_display"),
+                "add_ons": self.summary.get("add_ons"),
+                "mileage": self.summary.get("mileage"),
+                "protection": self.summary.get("protection"),
+            }
         return d
 
     # kept for older callers

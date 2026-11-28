@@ -13,6 +13,7 @@ body{padding-bottom:96px}
 h1{font-size:30px;letter-spacing:-.02em;margin:6px 0 4px}
 .lead{color:var(--muted);margin:0 0 18px}
 .card{padding:20px;margin-bottom:16px}
+.pill.warn{color:#ffd2b8;border-color:rgba(255,95,0,.55);background:rgba(255,95,0,.12)}
 .card h3{margin:0 0 12px;font-size:12px;letter-spacing:.16em;text-transform:uppercase;color:var(--muted);font-weight:700}
 .btn{display:block;width:100%;border:0;border-radius:18px;padding:17px;font:inherit;font-weight:800;font-size:16px;cursor:pointer;color:#fff;background:linear-gradient(180deg,var(--orange-hi),var(--orange));box-shadow:0 14px 34px rgba(255,95,0,.4);margin-top:14px}
 .btn.ghost{background:var(--glass);border:1px solid var(--line);box-shadow:none;color:var(--text)}
@@ -108,23 +109,26 @@ canvas#sig{width:100%;height:110px;background:rgba(255,255,255,.05);border:1px d
 <section class="view on" id="v-trip">
   <h1>Your trip</h1><p class="lead" id="sub">Everything for your rental, in one place.</p>
   <div class="card glass">
-    <div class="hero"><div class="car-img" id="heroCar"></div><div><h2 id="carName">BMW X3</h2><p id="carMeta">Automatic · SUV</p><p id="conf">Confirmation SX784592</p></div></div>
-    <div style="margin-top:12px"><span class="pill done status" id="pillStatus">Booked</span></div>
+    <div class="hero"><div class="car-img" id="heroCar"></div><div><h2 id="carName">No booking yet</h2><p id="carMeta"></p><p id="conf"></p></div></div>
+    <div style="margin-top:12px"><span class="pill status" id="pillStatus">No active booking</span><span class="pill" id="dataStatus">Connecting to your trip…</span></div>
     <div class="stepper"><div class="fill" id="fill"></div>
       <div class="st" id="s0"><i>✓</i>Booked</div><div class="st" id="s1"><i>2</i>Check-in</div><div class="st" id="s2"><i>3</i>Pickup</div><div class="st" id="s3"><i>4</i>Return</div></div>
   </div>
   <div class="card glass">
-    <div class="li"><div class="ico">📍</div><div><b id="pickLoc">Munich Airport</b><small id="pickWhen">Fri · 10:00</small></div></div>
-    <div class="li"><div class="ico">🗺</div><div><b id="dest">Munich → Florence</b><small id="ret">Return Sun · 18:00</small></div></div>
+    <div class="li"><div class="ico">📍</div><div><b id="pickLoc">Pickup location not set</b><small id="pickWhen"></small></div></div>
+    <div class="li"><div class="ico">🗺</div><div><b id="dest">Your route</b><small id="ret"></small></div></div>
     <div class="li"><div class="ico">📄</div><div><b>Documents</b><small id="docsTxt">0 of 3 completed</small></div><div class="ring" id="docRing"></div></div>
     <div class="li" data-go="check" style="cursor:pointer"><div class="ico">✅</div><div><b>Check-in</b><small id="ciTxt">Continue now</small></div><div class="end">›</div></div>
   </div>
-  <p class="fine">Check-in, parking spot and key are simulated demo data. Vehicle, price and booking come from SIXT.</p>
+  <div class="card glass"><h3>Journey checklist</h3><div id="serverChecklist"><p class="fine">Loading journey details…</p></div></div>
+  <div class="card glass"><h3>Pickup guidance</h3><p id="pickupInstruction" class="fine">Available after your booking is confirmed.</p></div>
+  <div class="card glass"><h3>Return plan</h3><p id="returnInstruction" class="fine">Your return instructions will appear here.</p></div>
+  <p class="fine" id="tripNotice">Your active booking and journey details will appear here. Demo-only check-in and pickup simulations are labelled.</p>
 </section>
 
 <!-- 2 CHECK-IN -->
 <section class="view" id="v-check">
-  <h1>Check-in</h1><p class="lead">Complete your rental in minutes.</p>
+  <h1>Check-in</h1><p class="lead">Demo checklist only — this prototype does not verify identity or complete SIXT check-in.</p>
   <div class="card glass" id="ciList"></div>
   <button class="btn" id="ciGo">Continue check-in</button>
   <video id="camPrev" playsinline muted style="display:none;width:100%;border-radius:20px;margin-top:14px"></video>
@@ -132,33 +136,33 @@ canvas#sig{width:100%;height:110px;background:rgba(255,255,255,.05);border:1px d
 
 <!-- 3 FIND -->
 <section class="view" id="v-find">
-  <h1>Your car is ready</h1><p class="lead">We've parked it for you.</p>
+  <h1>Pickup guidance</h1><p class="lead" id="findLead">Pickup details appear after a booking is confirmed.</p>
   <div class="card glass">
-    <div style="display:flex;align-items:center;gap:14px"><span class="pbadge">P</span><div><b style="font-size:19px">Parking Garage</b><br><span style="color:var(--muted)">Terminal 2 · <span id="plate">M-SX 4821</span></span></div></div>
-    <div class="kv3"><div><small>Level</small><b>P3</b></div><div><small>Zone</small><b>B</b></div><div><small>Spot</small><b class="o">042</b></div></div>
+    <div style="display:flex;align-items:center;gap:14px"><span class="pbadge">P</span><div><b style="font-size:19px" id="parking">SIXT pickup point</b><br><span style="color:var(--muted)" id="plate"></span></div></div>
+    <div class="kv3"><div><small>Pickup</small><b id="pickupLevel">—</b></div><div><small>Guide</small><b id="pickupZone">—</b></div><div><small>Spot</small><b class="o" id="pickupSpot">—</b></div></div>
     <div class="map" id="map"></div>
   </div>
   <button class="btn" id="openAR">📷  Start AR navigation</button>
   <button class="btn ghost" id="locBtn">📍  Share my location</button>
-  <p class="fine" id="locOut">Follow “Car Rental / Mietwagen” to the rental car park, level P3.</p>
+  <p class="fine" id="locOut">Follow SIXT signs or the pickup instructions shown for your booking. Any generated spot is demo data.</p>
 </section>
 
 <!-- 4 KEY -->
 <section class="view" id="v-key">
-  <h1 id="keyH">Unlock your car</h1><p class="lead">Use your digital key, or get the physical key at the SIXT counter.</p>
+  <h1 id="keyH">Key information</h1><p class="lead">Digital unlock and locker controls are visual demo interactions; use SIXT's actual instructions for your rental.</p>
   <div class="card glass keycar" id="keyCar"></div>
   <div class="tiles">
-    <button class="tile main" id="unlock"><span class="big ripple" id="rip">📶</span><span id="unlockTxt">Unlock with Digital Key</span></button>
-    <button class="tile" id="phys"><span class="big">🗝</span>Find Physical Key</button>
+    <button class="tile main" id="unlock"><span class="big ripple" id="rip">📶</span><span id="unlockTxt">Demo digital key</span></button>
+    <button class="tile" id="phys"><span class="big">🗝</span>Demo key flow</button>
   </div>
-  <div class="card glass" id="physCard" style="display:none;margin-top:14px"><h3>Physical key</h3>
-    <div class="kv3" style="border:0;margin:0;padding:0"><div><small>Locker</small><b>K-12</b></div><div><small>PIN</small><b>4821</b></div><div><small>Where</small><b style="font-size:18px">P3 lifts</b></div></div></div>
+  <div class="card glass" id="physCard" style="display:none;margin-top:14px"><h3>Physical key · demo</h3>
+    <p class="fine">This prototype does not receive SIXT locker or key codes. Follow the instructions from your rental branch.</p></div>
   <button class="btn ghost" id="lock" style="display:none">Lock vehicle</button>
 </section>
 
 <!-- 5 HANDOVER -->
 <section class="view" id="v-hand">
-  <h1>Vehicle inspection</h1><p class="lead">Let's check the car together. Scan around the vehicle for existing damage.</p>
+  <h1>Vehicle inspection</h1><p class="lead">Demo walkthrough only — camera steps do not detect damage or update your SIXT rental.</p>
   <div class="card glass" id="handList"></div>
   <button class="btn" id="startHand">📷  Start vehicle scan</button>
 </section>
@@ -170,7 +174,7 @@ canvas#sig{width:100%;height:110px;background:rgba(255,255,255,.05);border:1px d
 
 <!-- agreement sheet -->
 <div id="agree"><div class="sheet"><h3 style="margin:0 0 10px">Rental agreement</h3>
-  <div class="terms" id="terms">By signing you confirm that you are the main driver, that you hold a valid driving licence, and that you accept the SIXT rental terms for this booking, including the deposit hold at pickup and the return conditions. The full agreement is also available at the counter.<br><br>Fuel policy: return with the same fuel level. Mileage and protection are as shown in your booking summary. Cross-border travel only with the cross-border option. Demo content.</div>
+  <div class="terms" id="terms">Demo interaction only. This signature is not stored by SIXT, does not verify your identity and does not accept or change a rental agreement. Review and sign the actual SIXT agreement at the branch.</div>
   <canvas id="sig"></canvas><p class="fine" style="text-align:left">Sign above with your finger or mouse</p>
   <button class="btn" id="signOk" disabled>Sign and accept</button><button class="btn ghost" id="signNo">Cancel</button></div></div>
 
@@ -178,7 +182,7 @@ canvas#sig{width:100%;height:110px;background:rgba(255,255,255,.05);border:1px d
 <div class="ov" id="ar">
   <video id="arVideo" playsinline muted autoplay></video><div class="fb" id="arFb"></div><div class="shade"></div>
   <button class="close" id="arClose">Close</button>
-  <div class="sign"><span>P3</span> Zone B <b>→</b></div>
+  <div class="sign"><span>DEMO</span> Simulated navigation <b>→</b></div>
   <div class="say" id="arSay">Walk towards the arrow</div>
   <div class="chev" id="chev"><svg viewBox="0 0 240 200"><path class="c" d="M30 150 L120 100 L210 150"/><path class="c" d="M30 100 L120 50 L210 100"/><path class="c" d="M30 50 L120 0 L210 50"/></svg></div>
   <div class="pillb"><b id="arDist">140 m</b><br>to your car</div>
@@ -197,10 +201,14 @@ canvas#sig{width:100%;height:110px;background:rgba(255,255,255,.05);border:1px d
 
 <script>
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
-const B=JSON.parse(localStorage.getItem('sixt-booking')||'null');
-const D=B||{confirmation:'SX784592',offer:{title:'BMW X3',subtitle:'SUV',transmission:'automatic',bucket:'suv'},pickup_location:'Munich Airport',destination:'Florence',pickup_at:null,dropoff_at:null};
-const state=Object.assign({lic:0,id:0,agr:0,insp:0,unlock:0,hand:0},JSON.parse(localStorage.getItem('sixt-trip')||'{}'));
-const save=()=>localStorage.setItem('sixt-trip',JSON.stringify(state));
+const readStorage=(key,fallback=null)=>{try{return JSON.parse(localStorage.getItem(key)||'null')??fallback}catch(_){return fallback}};
+const B=readStorage('sixt-booking');
+let D=B?{...B,status:B.status||'confirmed',reservation:{simulated:!!B.simulated}}:{offer:{},status:'collecting'};
+const sessionId=localStorage.getItem('sixt-session-id');
+let liveJourney=null;
+const progressKey=`sixt-trip-progress:${sessionId||'demo'}`;
+const state=Object.assign({lic:0,id:0,agr:0,insp:0,unlock:0,hand:0},readStorage(progressKey,{}));
+const save=()=>localStorage.setItem(progressKey,JSON.stringify(state));
 const toast=t=>{const e=$('#toast');e.textContent=t;e.style.display='block';clearTimeout(toast.t);toast.t=setTimeout(()=>e.style.display='none',2300)};
 let audio;const say=t=>{try{audio&&audio.pause();audio=new Audio('/tts?lang=en&text='+encodeURIComponent(t));audio.play().catch(()=>{})}catch(e){}};
 const fmt=i=>{if(!i)return '';const d=new Date(i);return isNaN(d)?i:d.toLocaleString(undefined,{weekday:'short',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})};
@@ -209,17 +217,140 @@ const fmt=i=>{if(!i)return '';const d=new Date(i);return isNaN(d)?i:d.toLocaleSt
 const S = {"sedan": ["M8 66 C8 56 14 52 26 50 L48 45 C58 34 68 29 84 28 L116 28 C132 28 144 36 152 46 L174 50 C186 52 192 57 192 66 Z", "M64 44 C70 36 78 33 88 33 L112 33 C124 34 132 40 138 45 Z"], "suv": ["M8 68 C8 56 14 52 26 50 L40 46 C46 32 56 26 72 26 L134 26 C146 26 154 32 160 44 L176 49 C188 51 192 57 192 68 Z", "M54 44 C58 34 64 31 74 31 L132 31 C140 32 145 38 150 44 Z"], "wagon": ["M8 68 C8 56 14 52 26 50 L42 46 C48 32 58 27 74 27 L150 27 C160 27 164 32 168 44 L180 48 C188 51 192 57 192 68 Z", "M56 44 C60 35 66 32 76 32 L148 32 C154 33 158 38 162 44 Z"], "convertible": ["M8 66 C8 57 14 53 26 51 L58 44 C66 40 74 38 84 38 L120 38 C130 38 138 42 146 47 L176 51 C188 53 192 58 192 66 Z", "M70 44 C76 40 82 39 90 39 L118 39 C124 40 130 43 136 46 Z"], "van": ["M8 68 L8 34 C8 29 11 26 16 26 L142 26 C150 26 154 28 158 34 L176 50 C188 52 192 58 192 68 Z", "M20 32 L140 32 L150 44 L20 44 Z"]};
 const carSvg=(b)=>{const key=/suv|crossover|x\d|ix/i.test(b)?'suv':/wagon|touring|estate/i.test(b)?'wagon':/convert|cabrio/i.test(b)?'convertible':/van|bus/i.test(b)?'van':'sedan';return `<svg viewBox="0 0 200 90" aria-hidden="true"><defs><linearGradient id="gcar" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4a4a54"/><stop offset=".55" stop-color="#25252b"/><stop offset="1" stop-color="#111114"/></linearGradient></defs><ellipse cx="100" cy="81" rx="84" ry="5" fill="#000" opacity=".55"/><path d="${S[key][0]}" fill="url(#gcar)" stroke="#5d5d68" stroke-width="1"/><path d="${S[key][1]}" fill="#0a0a0d" opacity=".9"/><path d="M12 60 L188 60" stroke="#ffffff" stroke-opacity=".08"/><circle cx="52" cy="68" r="12" fill="#08080a" stroke="#74747e" stroke-width="3.5"/><circle cx="52" cy="68" r="4" fill="#74747e"/><circle cx="150" cy="68" r="12" fill="#08080a" stroke="#74747e" stroke-width="3.5"/><circle cx="150" cy="68" r="4" fill="#74747e"/><rect x="178" y="52" width="13" height="4.5" rx="2.2" fill="#ff7a2a"/><rect x="9" y="52" width="8" height="4" rx="2" fill="#b02f00"/>
     </svg>`};
-const body=(D.offer.body_style||D.offer.bucket||D.offer.subtitle||'');
+let body=(D.offer.body_style||D.offer.bucket||D.offer.subtitle||'');
 function img(el){const im=D.offer.images||{},u=im.large||D.offer.image_url;el.innerHTML=u?`<img alt="" style="width:100%;height:100%;object-fit:contain" src="${u}">`:carSvg(body);const i=el.querySelector('img');if(i)i.onerror=()=>el.innerHTML=carSvg(body)}
 const carBox=`display:grid;place-items:center;border-radius:18px;background:radial-gradient(120px 70px at 50% 85%,rgba(255,95,0,.22),transparent 70%),linear-gradient(180deg,#17171b,#0d0d10);overflow:hidden`;
-$('#heroCar').setAttribute('style',carBox);img($('#heroCar'));$('#keyCar').innerHTML=carSvg(body);
-const name=(D.offer.title||'Your car').replace(/ or similar/i,'');
-$('#carName').textContent=name;$('#carMeta').textContent=[D.offer.transmission,D.offer.subtitle].filter(Boolean).join(' · ');
-$('#conf').textContent='Confirmation '+(D.confirmation||'pending');
-$('#pickLoc').textContent=D.pickup_location||'Pickup';$('#pickWhen').textContent=fmt(D.pickup_at)||'Pickup time to be confirmed';
-$('#dest').textContent=D.destination?`${D.pickup_location||'Pickup'} → ${D.destination}`:'Your rental';$('#ret').textContent=D.dropoff_at?'Return '+fmt(D.dropoff_at):'';
-$('#keyH').textContent='Unlock your '+name;
-if(!B)$('#sub').textContent='Demo booking shown. Confirm a booking on the Book tab to see your own here.';
+$('#heroCar').setAttribute('style',carBox);
+function renderBookingData(){
+  const offer=D.offer||{},name=(offer.title||'No vehicle selected').replace(/ or similar/i,'');
+  body=offer.body_style||offer.bucket||offer.subtitle||'';
+  img($('#heroCar'));$('#keyCar').innerHTML=carSvg(body);
+  $('#carName').textContent=name;
+  const category=offer.body_style||offer.bucket?.replaceAll('_',' ').toLowerCase();
+  const subtitle=offer.subtitle&&!/or similar/i.test(offer.subtitle)?offer.subtitle:category;
+  $('#carMeta').textContent=[offer.transmission,subtitle].filter(Boolean).join(' · ');
+  const reservation=D.reservation||{source:D.source,simulated:D.simulated};
+  const simulated=!!reservation.simulated||reservation.source==='mock'||D.source==='mock';
+  $('#conf').textContent=D.confirmation?'Confirmation '+D.confirmation:'';
+  $('#pillStatus').textContent=D.status==='confirmed'?'Booked':D.status==='awaiting_confirmation'?'Awaiting your confirmation':D.status==='quoted'?'Quote ready':'No confirmed booking';
+  $('#pillStatus').className='pill status'+(D.status==='confirmed'?' done':'');
+  const source=reservation.source||D.source;
+  const badge=D.offline?'Offline · saved record':D.status==='confirmed'
+    ?(simulated?'Demo reservation':source==='sixt_stage_mcp'?'SIXT reservation':'Saved reservation')
+    :D.status==='awaiting_confirmation'?'Not booked yet':'Live session';
+  $('#dataStatus').textContent=badge;
+  $('#dataStatus').className='pill'+(simulated||D.offline||badge==='Saved reservation'?' warn':'');
+  $('#pickLoc').textContent=D.pickup_location||'Pickup location not set';
+  $('#pickWhen').textContent=fmt(D.pickup_at)||'Pickup time not set';
+  $('#dest').textContent=D.destination?`${D.pickup_location||'Pickup'} → ${D.destination}`:'Route not set';
+  $('#ret').textContent=D.dropoff_at?'Return '+fmt(D.dropoff_at):'Return time not set';
+  $('#keyH').textContent=name==='No vehicle selected'?'Key information':'Key information for '+name;
+  const stage=(D.stage||'booked').toLowerCase();
+  const progress=stage==='completed'||stage==='return'?3:stage==='pickup'||stage==='on_trip'?2:stage==='preparation'?1:0;
+  $$('.st').forEach((el,index)=>{
+    el.classList.toggle('done',index<progress);
+    el.classList.toggle('cur',index===progress);
+  });
+  const fill=$('#fill');
+  if(fill)fill.style.width=`calc((100% - 36px) * ${progress/3})`;
+  $('#tripNotice').textContent=D.offline
+    ?'This is a saved booking record. The backend is unavailable, so its current status cannot be verified.'
+    :D.status==='confirmed'&&source!=='sixt_stage_mcp'&&!simulated
+      ?'This saved booking record has no live SIXT verification. Reconnect from the Book tab to refresh its status.'
+      :simulated
+    ?'This is a simulated demo reservation. The pickup assignment, check-in and key flows below are also simulated.'
+    :D.status==='confirmed'
+      ?'Booking and trip details are from the active session. Check-in, pickup assignment and key controls are demo interactions.'
+      :'No booking has been confirmed. Vehicle, booking and reservation details are not invented.';
+}
+renderBookingData();
+if(!B)$('#sub').textContent='Your active conversation and booking details appear here.';
+
+function renderLiveJourney(journey){
+  liveJourney=journey;
+  const list=$('#serverChecklist');
+  list.replaceChildren();
+  for(const item of journey.checklist||[]){
+    const row=document.createElement('div');
+    row.className='li';
+    const icon=document.createElement('div');
+    icon.className='ico';
+    icon.textContent=item.done?'✓':'•';
+    const copy=document.createElement('div');
+    const title=document.createElement('b');
+    title.textContent=item.title||'Trip item';
+    const detail=document.createElement('small');
+    detail.textContent=item.detail||'';
+    copy.append(title,detail);
+    row.append(icon,copy);
+    if(item.simulated){
+      const badge=document.createElement('span');
+      badge.className='end';
+      badge.textContent='Demo';
+      row.append(badge);
+    }
+    list.append(row);
+  }
+  const pickup=journey.pickup||{};
+  $('#pickupInstruction').textContent=pickup.instruction||'Pickup guidance is not available yet.';
+  const assignment=pickup.assignment;
+  $('#findLead').textContent=assignment
+    ?(assignment.simulated?'Simulated pickup assignment — follow official SIXT signs for your actual vehicle.':'Pickup assignment')
+    :'Your exact parking spot is assigned at the SIXT desk.';
+  $('#parking').textContent=assignment?.parking||pickup.station?.title||'SIXT pickup point';
+  $('#plate').textContent=assignment?.plate?` · ${assignment.plate}${assignment.simulated?' · demo':''}`:'';
+  $('#pickupLevel').textContent=assignment?.parking?.match(/level\s+(\w+)/i)?.[1]||'—';
+  $('#pickupZone').textContent='SIXT';
+  $('#pickupSpot').textContent=assignment?.spot||'—';
+  $('#map').replaceChildren();
+  if(assignment?.spot){
+    const target=Number(assignment.spot);
+    for(let i=1;i<=24;i++){
+      const spot=document.createElement('div');
+      spot.className='sp '+(i===((target-1)%24)+1?'me':'t');
+      spot.textContent=i===((target-1)%24)+1?`${assignment.spot} 🚗`:String(i);
+      $('#map').append(spot);
+    }
+  }else{
+    $('#map').textContent='No live parking map is available.';
+  }
+  const ret=journey.return||{};
+  const details=[ret.return_station&&`Return to ${ret.return_station}`,
+    ret.return_at&&`by ${fmt(ret.return_at)}`,ret.leave_destination_by&&`leave by ${fmt(ret.leave_destination_by)}`,
+    ret.fuel].filter(Boolean);
+  $('#returnInstruction').textContent=details.join(' · ')||'Return details are not available yet.';
+}
+
+async function loadLiveJourney(){
+  const sid=localStorage.getItem('sixt-session-id');
+  if(!sid){
+    $('#dataStatus').textContent=B?'Saved booking':'No active session';
+    $('#dataStatus').className='pill';
+    $('#serverChecklist').textContent=B?'Reconnect from the Book tab to load live trip guidance.':'Start a conversation on the Book tab to create your trip.';
+    return;
+  }
+  try{
+    const response=await fetch(`/v1/sessions/${encodeURIComponent(sid)}`);
+    if(!response.ok)throw new Error(`Session request failed (${response.status})`);
+    const view=await response.json(),trip=view.trip||{};
+    D={confirmation:trip.confirmation_number||null,status:view.status,stage:view.stage,offer:trip.selected_offer||{},
+      pickup_location:trip.pickup_location,dropoff_location:trip.dropoff_location,
+      pickup_at:trip.pickup_at,dropoff_at:trip.dropoff_at,destination:trip.destination,
+      reservation:trip.reservation,summary:view.summary,source:trip.reservation?.source};
+    renderBookingData();
+    const jr=await fetch(`/v1/sessions/${encodeURIComponent(sid)}/journey`);
+    if(!jr.ok)throw new Error(`Journey request failed (${jr.status})`);
+    renderLiveJourney(await jr.json());
+  }catch(error){
+    if(B){D={...D,...B,status:B.status||'confirmed',reservation:{source:B.source,simulated:!!B.simulated},offline:true};renderBookingData()}
+    $('#dataStatus').textContent=B?'Offline · saved record':'Session unavailable';
+    $('#dataStatus').className='pill warn';
+    $('#serverChecklist').textContent=error.message||'Unable to load current trip details.';
+  }
+}
+loadLiveJourney();
+setInterval(()=>{if(!document.hidden)loadLiveJourney()},15000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)loadLiveJourney()});
 
 /* tabs */
 function show(v){$$('.view').forEach(x=>x.classList.toggle('on',x.id==='v-'+v));$$('#nav button').forEach(b=>b.classList.toggle('on',b.dataset.v===v));scrollTo(0,0)}
@@ -229,11 +360,7 @@ $$('#nav button').forEach(b=>b.onclick=()=>show(b.dataset.v));$$('[data-go]').fo
 const STEPS=[['lic','Driving Licence','🪪','Scan your licence'],['id','Identity Verification','🙂','Selfie matched to your ID'],['agr','Rental Agreement','✍️','Sign now'],['insp','Vehicle Inspection','🚗','To be done at pickup']];
 function render(){
   const n=['lic','id','agr'].filter(k=>state[k]).length,all=n===3;
-  $('#docRing').style.setProperty('--p',n/3*100);$('#docsTxt').textContent=`${n} of 3 completed`;$('#ciTxt').textContent=all?'Complete':'Continue now';
-  const cur=state.hand?3:all?2:1;
-  $$('.st').forEach((e,i)=>{e.classList.toggle('done',i<cur);e.classList.toggle('cur',i===cur);e.querySelector('i').textContent=i<cur?'✓':i+1});
-  $('#fill').style.width=`calc((100% - 36px) * ${cur/3})`;
-  $('#pillStatus').textContent=state.hand?'On trip':all?'Ready for pickup':'Booked';
+  $('#docRing').style.setProperty('--p',n/3*100);$('#docsTxt').textContent=`Demo walkthrough · ${n} of 3`;$('#ciTxt').textContent=all?'Demo complete':'Demo checklist';
   const next=STEPS.find(([k])=>k!=='insp'&&!state[k]);
   $('#ciList').innerHTML=STEPS.map(([k,t,ic,d])=>`<div class="li ${next&&next[0]===k?'active':''}" id="r-${k}"><div class="ico">${ic}</div><div><b>${t}</b><small>${state[k]?'Verified':d}</small></div>${state[k]?'<span class="ok">✓</span>':'<span class="end">›</span>'}</div>`).join('');
   $('#ciGo').textContent=next?'Continue check-in':'Check-in complete ✓';$('#ciGo').disabled=!next;
@@ -244,9 +371,9 @@ function render(){
 async function cam(facing,ms){try{const s=await navigator.mediaDevices.getUserMedia({video:{facingMode:facing}});const v=$('#camPrev');v.srcObject=s;v.style.display='block';v.play();await new Promise(r=>setTimeout(r,ms));s.getTracks().forEach(t=>t.stop());v.style.display='none'}catch(e){await new Promise(r=>setTimeout(r,1100))}}
 async function runStep(k){
   if(k==='agr')return openAgree();
-  const row=$('#r-'+k);row.classList.add('run');toast(k==='lic'?'Reading licence…':'Matching face to ID…');
+  const row=$('#r-'+k);row.classList.add('run');toast(k==='lic'?'Demo: licence step…':'Demo: identity step…');
   await cam(k==='id'?'user':'environment',2200);state[k]=1;save();render();
-  if(['lic','id','agr'].every(x=>state[x]))say('Check in complete. Your car is ready. Open find my car to see where it is.');
+  if(['lic','id','agr'].every(x=>state[x]))say('The demo checklist is complete. Please complete your actual check-in in the SIXT app.');
 }
 $('#ciGo').onclick=()=>{const n=STEPS.find(([k])=>k!=='insp'&&!state[k]);if(n)runStep(n[0])};
 $('#ciList').addEventListener('click',e=>{const r=e.target.closest('.li');if(r&&!state[r.id.slice(2)]&&r.id!=='r-insp')runStep(r.id.slice(2))});
@@ -262,11 +389,10 @@ $('#signNo').onclick=()=>$('#agree').classList.remove('on');
 $('#signOk').onclick=()=>{state.agr=1;save();$('#agree').classList.remove('on');render();toast('✓ Agreement signed');};
 
 /* find car */
-$('#map').innerHTML=Array.from({length:24},(_,i)=>{const n=33+i;return`<div class="sp ${n===42?'me':'t'}">${n===42?'42 🚗':n}</div>`}).join('');
-$('#locBtn').onclick=()=>navigator.geolocation?.getCurrentPosition(p=>{$('#locOut').textContent=`You: ${p.coords.latitude.toFixed(5)}, ${p.coords.longitude.toFixed(5)} (±${Math.round(p.coords.accuracy)} m). Car: P3, zone B, spot 042.`},()=>{$('#locOut').textContent='Location unavailable. Use the garage map above.'});
+$('#locBtn').onclick=()=>navigator.geolocation?.getCurrentPosition(p=>{$('#locOut').textContent=`Your location: ${p.coords.latitude.toFixed(5)}, ${p.coords.longitude.toFixed(5)} (±${Math.round(p.coords.accuracy)} m). This demo does not have live vehicle coordinates.`},()=>{$('#locOut').textContent='Location unavailable. Use the pickup instructions from SIXT.'});
 
 /* key */
-function setKey(u){state.unlock=u;save();$('#rip').classList.toggle('on',false);render();if(u){navigator.vibrate?.(200);toast('🔓 Unlocked · lights flash');say('Unlocked. Have a great trip.')}}
+function setKey(u){state.unlock=u;save();$('#rip').classList.toggle('on',false);render();if(u){navigator.vibrate?.(200);toast('Demo unlock animation');say('Demo key interaction only. Use the SIXT app or your rental key.')}}
 $('#unlock').onclick=()=>{if(state.unlock)return;$('#rip').classList.add('on');$('#unlockTxt').textContent='Connecting…';setTimeout(()=>setKey(1),1500)};
 $('#lock').onclick=()=>{setKey(0);toast('🔒 Locked')};
 $('#phys').onclick=()=>$('#physCard').style.display='block';
@@ -274,11 +400,13 @@ $('#phys').onclick=()=>$('#physCard').style.display='block';
 /* AR navigation */
 let arStream,heading=null,dist=140,simT,walking=false,arrived=false;const bearing=40;
 async function openAR(){
+  const assignment=liveJourney?.pickup?.assignment;
+  if(!assignment){toast('No pickup assignment is available for this trip');return}
   $('#ar').classList.add('on');dist=140;arrived=false;$('#ar').classList.remove('arrived');
   try{arStream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}},audio:false});$('#arVideo').srcObject=arStream;$('#arFb').style.display='none'}catch(e){$('#arFb').style.display='block';$('#arSay').textContent='Camera unavailable — demo view'}
   try{if(window.DeviceOrientationEvent&&DeviceOrientationEvent.requestPermission)await DeviceOrientationEvent.requestPermission()}catch(e){}
   addEventListener('deviceorientationabsolute',ori,true);addEventListener('deviceorientation',ori,true);
-  say('Follow the orange arrow to your car. Level P3, zone B, spot 42.');tick();
+  say(`Demo navigation to the assigned spot ${assignment.spot}. Follow official SIXT signs for your actual vehicle.`);tick();
 }
 function ori(e){const h=e.webkitCompassHeading??(e.alpha!=null?360-e.alpha:null);if(h!=null)heading=h}
 function tick(){clearInterval(simT);let t=0;simT=setInterval(()=>{t++;if(walking&&dist>0)dist=Math.max(0,dist-1.3);
@@ -292,13 +420,13 @@ $('#openAR').onclick=openAR;$('#arClose').onclick=closeAR;$('#arSim').onclick=()
 $('#arShot').onclick=()=>{if(arrived){closeAR();show('key')}else toast('Keep walking to the car')};
 
 /* handover */
-const HS=[['Point the camera at the number plate','Plate '+'M-SX 4821'],['Show the FRONT of the car','Front'],['Show the LEFT side','Left side'],['Show the REAR','Rear'],['Show the RIGHT side','Right side'],['Everything correct? Tap to confirm','Ready']];
+const HS=[['Point the camera at the number plate',()=>liveJourney?.pickup?.assignment?.plate||'Demo only'],['Show the FRONT of the car','Front'],['Show the LEFT side','Left side'],['Show the REAR','Rear'],['Show the RIGHT side','Right side'],['Demo walkthrough complete','Demo only']];
 let hi=0,hs,dmg=0;
 async function openHand(){$('#hand').classList.add('on');hi=0;dmg=0;$('#pins').innerHTML='';
   try{hs=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}},audio:false});$('#handVideo').srcObject=hs;$('#handFb').style.display='none'}catch(e){$('#handFb').style.display='block'}
   stepHand()}
-function stepHand(){const s=HS[hi],last=hi===HS.length-1;$('#handSay').textContent=s[0];say(s[0]);$('#brk').classList.remove('ok');$('#scanRes').textContent='';$('#scan').firstChild.textContent='Scanning…';$('#brk').style.display=last?'none':'block';$('#handNext').disabled=true;
-  setTimeout(()=>{$('#brk').classList.add('ok');$('#scan').firstChild.textContent=s[1]+' ';$('#scanRes').textContent=dmg?`${dmg} marked`:'No damage detected ✓';$('#handNext').disabled=false},last?300:1500)}
+function stepHand(){const s=HS[hi],last=hi===HS.length-1;$('#handSay').textContent=s[0];say(s[0]);$('#brk').classList.remove('ok');$('#scanRes').textContent='';$('#scan').firstChild.textContent='Demo step…';$('#brk').style.display=last?'none':'block';$('#handNext').disabled=true;
+  setTimeout(()=>{$('#brk').classList.add('ok');$('#scan').firstChild.textContent=(typeof s[1]==='function'?s[1]():s[1])+' ';$('#scanRes').textContent=dmg?`${dmg} demo marker(s)`:'No vehicle data is being checked';$('#handNext').disabled=false},last?300:1500)}
 $('#handNext').onclick=()=>{if(hi<HS.length-1){hi++;stepHand()}else{state.hand=1;state.insp=1;save();closeHand();render();toast('✓ Handover complete'+(dmg?` · ${dmg} damage noted`:''));say('Handover complete. Drive safely.')}};
 $('#handSkip').onclick=()=>$('#handNext').click();
 $('#handDmg').onclick=()=>toast('Tap the photo where the damage is');
