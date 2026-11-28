@@ -400,7 +400,8 @@ class ToolRuntime:
         if not (t.draft_booking_id and t.selected_offer_id == offer_id and self.options):
             self.options = await self.backend.create_booking(offer, self.language)
             t.selected_offer_id = offer_id
-            t.selected_offer = offer.compact()
+            t.selected_offer = offer.compact() | {"title_full": offer.title, "subtitle": offer.subtitle,
+                                                  "body_style": offer.body_style, **offer.image_fields()}
             t.draft_booking_id = self.options.booking_id
             t.booking_options = self.options.model_dump()
             t.booking_config = {}

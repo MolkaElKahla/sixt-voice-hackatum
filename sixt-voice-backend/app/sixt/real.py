@@ -88,13 +88,17 @@ class RealSixtBackend:
     def _offer(self, o: dict, matrix_id: str, days: int) -> Offer:
         total = ((o.get("price_total") or {}).get("display_amount") or {})
         per_day = ((o.get("price_per_day") or {}).get("display_amount") or {})
-        img = None
-        for v in o.get("vehicle_images_v2") or []:
+        sizes: dict[str, str] = {}
+        groups = o.get("vehicle_images_v2") or []
+        # prefer the side view; fall back to whatever view the server sends first
+        for v in sorted(groups, key=lambda g: g.get("key") != "sideview"):
             for i in v.get("images") or []:
-                img = i.get("medium_url") or i.get("small_url")
+                sizes = {k: i[f"{k}_url"] for k in ("small", "medium", "large") if i.get(f"{k}_url")}
+                if sizes:
+                    break
+            if sizes:
                 break
-            if img:
-                break
+        img = sizes.get("medium") or sizes.get("large") or sizes.get("small")
         return Offer(
             offer_id=o["offer_id"], matrix_id=o.get("offer_matrix_id") or matrix_id, title=o.get("title", "?"),
             brand=brand_of(o.get("title", "")), subtitle=o.get("subtitle"), group_type=o.get("group_type"),
@@ -103,7 +107,7 @@ class RealSixtBackend:
             bags=int(o.get("bags_count") or 0), is_electric=bool(o.get("is_electric")),
             is_hybrid=bool(o.get("is_hybrid")), total=float(total.get("value") or 0),
             per_day=per_day.get("value"), currency=total.get("currency_code") or self.currency, days=days,
-            image_url=img, source=SOURCE)
+            image_url=img, images=sizes, source=SOURCE)
 
     async def _offers_page(self, base: dict, extra: dict) -> tuple[list[dict], dict]:
         try:

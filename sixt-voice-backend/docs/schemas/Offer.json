@@ -154,6 +154,14 @@
       "default": null,
       "title": "Image Url"
     },
+    "images": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "Side-view PNGs keyed small (350x200), medium (752x500), large (1050x600)",
+      "title": "Images",
+      "type": "object"
+    },
     "source": {
       "default": "mock",
       "title": "Source",

@@ -110,8 +110,13 @@ class Offer(BaseModel):
     per_day: Optional[float] = None
     currency: str = "EUR"
     days: Optional[int] = None
-    image_url: Optional[str] = None
+    image_url: Optional[str] = None  # medium (752x500) side view; default for cards
+    images: dict[str, str] = Field(default_factory=dict)  # small 350x200 | medium 752x500 | large 1050x600
     source: str = "mock"
+
+    def image_fields(self) -> dict:
+        """Image data for UI payloads (kept out of compact() so LLM tool results stay small)."""
+        return {"image_url": self.image_url, "images": self.images}
 
     def compact(self) -> dict:
         d = {"offer_id": self.offer_id, "title": f"{self.title} or similar", "type": self.bucket,
