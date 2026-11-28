@@ -26,6 +26,18 @@
     </svg>`;
   }
 
+  // Visible car photo: srcset over the MCP's 3 sizes, shimmer while loading, SVG silhouette if absent/broken.
+  function carImg(o) {
+    const im = o.images || {};
+    const src = o.image_url || im.medium || im.large || im.small;
+    if (!src) return carSvg(o);
+    const set = [im.small && `${esc(im.small)} 350w`, im.medium && `${esc(im.medium)} 752w`, im.large && `${esc(im.large)} 1050w`]
+      .filter(Boolean).join(", ");
+    return `<img alt="${esc((o.title || "Rental car").replace(/ or similar/i, ""))}" src="${esc(src)}"
+      ${set ? `srcset="${set}" sizes="(max-width: 600px) 82vw, 300px"` : ""} loading="lazy" decoding="async" draggable="false">`;
+  }
+  window.sixtCarImg = carImg; // reusable by app.js / trip.html
+
   const money = (n, cur = "EUR") => new Intl.NumberFormat(undefined, { style: "currency", currency: cur, maximumFractionDigits: 0 }).format(n);
   const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
@@ -42,7 +54,7 @@
       const why = (o.reasons || [])[0];
       card.innerHTML = `
         ${i === 0 ? '<span class="badge">Recommended</span>' : ""}
-        <div class="car-img">${o.image_url ? `<img alt="" src="${esc(o.image_url)}" onerror="this.replaceWith(Object.assign(document.createElement('div'),{innerHTML:''}))">` : carSvg(o)}</div>
+        <div class="car-img loading">${carImg(o)}</div>
         <div>
           <h3 class="car-title">${esc(o.title)}</h3>
           <p class="car-meta">${esc([o.subtitle, o.transmission, o.is_electric ? "Electric" : o.is_hybrid ? "Hybrid" : ""].filter(Boolean).join(" · "))}</p>
@@ -53,8 +65,15 @@
           <div class="car-price">${perDay != null ? money(perDay, o.currency) : money(o.total, o.currency)}<small>${perDay != null ? "per day · " : ""}${money(o.total, o.currency)} total</small></div>
           <button type="button" class="car-pick">${i === 0 ? "Book this" : "Choose"}</button>
         </div>`;
-      const img = card.querySelector(".car-img img");
-      if (img) img.addEventListener("error", () => { card.querySelector(".car-img").innerHTML = carSvg(o); });
+      card.style.animationDelay = `${i * 90}ms`; // staggered entrance
+      const box = card.querySelector(".car-img");
+      const img = box.querySelector("img");
+      const done = () => box.classList.remove("loading");
+      if (img) {
+        img.addEventListener("load", () => { done(); img.classList.add("in"); });
+        img.addEventListener("error", () => { box.innerHTML = carSvg(o); done(); });
+        if (img.complete && img.naturalWidth) { done(); img.classList.add("in"); }
+      } else done();
       card.querySelector(".car-pick").addEventListener("click", () => {
         if (typeof submitUtterance === "function") submitUtterance(`I'll take the ${o.title.replace(/ or similar/i, "")}`);
       });
@@ -95,7 +114,7 @@
     localStorage.setItem("sixt-booking", JSON.stringify({
       confirmation: confirmation || lastTrip.confirmation_number || null,
       offer: { title: o.title, subtitle: o.subtitle, brand: o.brand, bucket: o.bucket, body_style: o.body_style,
-               transmission: o.transmission, seats: o.seats, bags: o.bags, image_url: o.image_url },
+               transmission: o.transmission, seats: o.seats, bags: o.bags, image_url: o.image_url, images: o.images },
       pickup_location: lastTrip.pickup_location, dropoff_location: lastTrip.dropoff_location,
       pickup_at: lastTrip.pickup_at, dropoff_at: lastTrip.dropoff_at, destination: lastTrip.destination,
       total: lastTrip.summary?.total_display || null,

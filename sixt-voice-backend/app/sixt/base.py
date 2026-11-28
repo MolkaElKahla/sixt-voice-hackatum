@@ -124,6 +124,10 @@ class Offer(BaseModel):
              "total": self.total, "per_day": self.per_day, "currency": self.currency}
         if self.is_electric:
             d["electric"] = True
+        if self.is_hybrid:
+            d["hybrid"] = True
+        if self.image_url:
+            d["photo_on_screen"] = True  # the customer sees this car's photo in the carousel
         if self.drivetrain:
             d["drivetrain"] = self.drivetrain
         return d
