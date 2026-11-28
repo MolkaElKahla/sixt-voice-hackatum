@@ -4,12 +4,13 @@ import json
 import pytest
 
 from app.config import Config
+from app.context import ContextService
 from app.llm import ScriptedLLM
 from app.mock_mcp import MockSixtMCP
 from app.models import BookingDraft
 from app.orchestrator import VoiceSession
 from app.speech import SpeechChunker
-from app.tools import LLM_TOOL_NAMES, TOOL_SCHEMAS
+from app.tools import LLM_TOOL_NAMES, TOOL_SCHEMAS, ToolRuntime
 
 
 def make_session(latency=0.0, llm=None):
@@ -40,6 +41,32 @@ def test_confirm_requires_draft_booking():
         await s.confirm()
         assert ev[-1]["type"] == "error"
         assert s.draft.status == "collecting"
+    run(go())
+
+
+def test_remote_mcp_tools_are_forwarded_and_dispatched():
+    class RemoteMCP:
+        called = None
+
+        async def list_tools(self):
+            return [{"name": "SuggestLocations", "description": "Find locations.",
+                     "schema": {"type": "object", "properties": {"query": {"type": "string"}},
+                                "required": ["query"]}}]
+
+        async def call_tool(self, name, args):
+            self.called = (name, args)
+            return {"locations": []}
+
+    async def go():
+        mcp = RemoteMCP()
+        tools = ToolRuntime(BookingDraft(), mcp, ContextService(mcp), {})
+        schemas = await tools.llm_schemas()
+        assert schemas[0]["function"]["name"] == "SuggestLocations"
+        assert schemas[0]["function"]["parameters"]["required"] == ["query"]
+        assert await tools.call("SuggestLocations", {"query": "Munich"}) == {"locations": []}
+        assert mcp.called == ("SuggestLocations", {"query": "Munich"})
+        assert "error" in await tools.call("NotARealTool", {})
+
     run(go())
 
 

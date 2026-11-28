@@ -33,7 +33,7 @@ from .config import Config
 from .context import ContextService
 from .llm import LLMError
 from .models import BookingDraft
-from .prompt import DEFAULT_PROFILE, build_system_prompt
+from .prompt import DEFAULT_PROFILE, build_mcp_system_prompt, build_system_prompt
 from .speech import SpeechChunker
 from .tools import PARALLEL_SAFE, SLOW_TOOLS, TOOL_SCHEMAS, ToolRuntime
 
@@ -57,7 +57,7 @@ class VoiceSession:
         self.history: list[dict] = []
         self.draft = BookingDraft()
         self.context = ContextService(mcp)
-        self.tools = ToolRuntime(self.draft, mcp, self.context, self.profile)
+        self.tools = ToolRuntime(self.draft, mcp, self.context, self.profile, remote_mcp=cfg.mcp_mode == "real")
         self._task: asyncio.Task | None = None
         self._turn_id = 0
 
@@ -163,15 +163,20 @@ class VoiceSession:
         await emit({"type": "state", "state": "thinking"})
 
         try:
+            tool_schemas = await self.tools.llm_schemas()
             for _step in range(self.cfg.max_tool_steps):
                 metrics["llm_steps"] += 1
                 step_spoken.clear()
-                messages = [{"role": "system", "content": build_system_prompt(
-                    self.draft, self.profile, self.client_context, self.cfg.timezone)}] + self.history
+                system_prompt = (
+                    build_mcp_system_prompt(self.client_context, self.cfg.timezone)
+                    if self.tools.uses_remote_mcp else
+                    build_system_prompt(self.draft, self.profile, self.client_context, self.cfg.timezone)
+                )
+                messages = [{"role": "system", "content": system_prompt}] + self.history
                 chunker = SpeechChunker()
                 step_text, tool_calls = "", []
 
-                async for ev in self.llm.stream(messages, TOOL_SCHEMAS):
+                async for ev in self.llm.stream(messages, tool_schemas):
                     if ev.kind == "text":
                         if metrics["first_token_ms"] is None:
                             metrics["first_token_ms"] = ms()

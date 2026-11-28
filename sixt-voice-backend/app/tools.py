@@ -98,11 +98,42 @@ SLOW_TOOLS = {"search_vehicles", "get_quote", "create_draft_booking", "get_trip_
 
 
 class ToolRuntime:
-    def __init__(self, draft: BookingDraft, mcp, context: ContextService, profile: dict):
+    def __init__(self, draft: BookingDraft, mcp, context: ContextService, profile: dict,
+                 remote_mcp: bool | None = None):
         self.draft, self.mcp, self.context, self.profile = draft, mcp, context, profile
         self._offer_ids: set[str] = set()
+        self._remote_tools: dict[str, dict] | None = None
+        self._uses_remote_mcp = remote_mcp if remote_mcp is not None else callable(getattr(mcp, "list_tools", None))
+
+    @property
+    def uses_remote_mcp(self) -> bool:
+        return self._uses_remote_mcp
+
+    async def llm_schemas(self) -> list[dict]:
+        if not self.uses_remote_mcp:
+            return TOOL_SCHEMAS
+        if self._remote_tools is None:
+            self._remote_tools = {tool["name"]: tool for tool in await self.mcp.list_tools()}
+        return [
+            {"type": "function", "function": {
+                "name": name,
+                "description": tool.get("description") or "",
+                "parameters": tool.get("schema") or {"type": "object", "properties": {}},
+            }}
+            for name, tool in self._remote_tools.items()
+        ]
 
     async def call(self, name: str, args: dict) -> dict:
+        if self.uses_remote_mcp:
+            if self._remote_tools is None:
+                await self.llm_schemas()
+            if name not in self._remote_tools:
+                return {"error": f"unknown MCP tool '{name}'"}
+            try:
+                return await self.mcp.call_tool(name, args or {})
+            except Exception as e:  # noqa: BLE001
+                log.exception("MCP tool %s failed", name)
+                return {"error": f"{type(e).__name__}: {e}"}
         if name not in LLM_TOOL_NAMES:
             return {"error": f"unknown tool '{name}'"}
         handler = getattr(self, f"_t_{name}")

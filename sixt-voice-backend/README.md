@@ -14,7 +14,7 @@ MOCK_WEATHER=snow python cli.py # force snow -> AWD recommendation
 
 uvicorn app.server:app --reload --port 8000   # WebSocket server for the iOS app
 python cli.py --ws ws://localhost:8000/ws     # CLI against the running server
-pytest -q                                      # 18 tests
+pytest -q                                      # 19 tests
 ```
 
 Windows PowerShell (run from `sixt-voice-backend`):
@@ -41,9 +41,14 @@ The ScriptedLLM is only for testing plumbing; the real conversation quality come
 the model + `app/prompt.py`.
 
 ## Plug in the real MCP
-Implement `call_tool(name, args) -> dict` in `app/real_mcp.py` (skeleton included, untested),
-set `MCP_MODE=real`, `MCP_URL`, `MCP_AUTH_TOKEN`. Map real tool names/args inside that adapter;
-the LLM-facing tools in `app/tools.py` stay stable.
+Set `MCP_MODE=real`, `MCP_URL`, and `MCP_AUTH_TOKEN` in `.env`. The adapter uses the MCP 2.x
+Streamable HTTP client, discovers the server's tools dynamically, and forwards their schemas and
+calls to the LLM. It also exposes paginated resource, resource-template, and prompt listing and
+explicit resource reads. The supplied stage server currently advertises 14 tools and no resources,
+templates, or prompts. Its final booking and cancellation tools require explicit user consent.
+
+The workspace-level `.vscode/mcp.json` also registers the supplied stage endpoint with VS Code;
+reload the window to make its MCP tools available in Copilot Chat.
 
 ## WebSocket protocol  (`ws://host:8000/ws`, JSON messages)
 Client -> server
@@ -67,7 +72,8 @@ Client rules: queue `speech` into TTS in `seq` order; on barge-in stop TTS, send
 ## Key design decisions
 * Booking draft = single source of truth, injected into every LLM turn (`app/models.py`).
   Tools read their params from it, so the model can't mis-copy slots into a search.
-* No confirm tool exists for the LLM. `confirm` is a client message handled in `VoiceSession.confirm()`.
+* Mock MCP mode keeps confirmation as a client action; real MCP mode follows the remote server's
+  confirmation and cancellation requirements.
 * Changing a booking-affecting slot after a quote auto-invalidates the quote and draft booking.
 * Streaming LLM tokens -> `SpeechChunker` -> `speech` events (first chunk can break at a comma).
 * Fillers ("Let me check what's available.") only when the model emitted no text before a slow tool.
