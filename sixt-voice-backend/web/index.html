@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Sixt</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body data-phase="asleep">
+  <header>
+    <div class="brand">SIXT</div>
+    <p id="status-line">Tap the orb, or say Hey Sixt.</p>
+    <p id="conn" class="conn">Connecting</p>
+  </header>
+
+  <main>
+    <section class="stage">
+      <button id="orb" type="button" aria-label="Talk to Sixt">
+        <span class="orb-core"></span>
+      </button>
+      <p id="you" class="you"></p>
+      <p id="caption" class="caption" aria-live="polite"></p>
+      <p id="hint" class="hint"></p>
+      <form id="composer">
+        <label for="utterance">Or type</label>
+        <input id="utterance" name="utterance" autocomplete="off" enterkeyhint="send"
+               placeholder="An SUV to Salzburg this Friday, ski weekend" />
+        <button type="submit">Send</button>
+      </form>
+    </section>
+
+    <section class="ticket" aria-live="polite">
+      <div class="ticket-top">
+        <h2>This trip</h2>
+        <p id="pill" class="pill">Waiting</p>
+      </div>
+      <div id="card-body" class="card-body">
+        <p class="empty">Tell me where you're going. I'll fill this in as we talk.</p>
+      </div>
+      <button id="confirm" type="button" disabled>Confirm</button>
+      <p class="fine">Nothing is booked until you tap Confirm.</p>
+      <button id="reset" type="button" class="ghost">New booking</button>
+    </section>
+  </main>
+  <script src="/static/app.js"></script>
+</body>
+</html>
