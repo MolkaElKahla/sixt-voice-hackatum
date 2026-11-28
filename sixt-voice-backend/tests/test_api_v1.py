@@ -7,6 +7,31 @@ from starlette.testclient import TestClient
 from helpers import DEMO_1, DEMO_2
 
 
+def test_language_contract_on_session_and_context(client):
+    created = client.post("/v1/sessions", json={
+        "client_context": {"device_locale": "de-DE", "city": "Munich"},
+        "conversation_language": "fr",
+        "stt_locale": "fr-FR",
+        "tts_locale": "fr-FR",
+    })
+    assert created.status_code == 200
+    state = created.json()
+    assert state["conversation_language"] == "fr"
+    assert state["stt_locale"] == "fr-FR"
+    assert state["tts_locale"] == "fr-FR"
+
+    sid = state["session_id"]
+    updated = client.post(f"/v1/sessions/{sid}/context", json={
+        "client_context": {"device_locale": "de-DE"},
+        "conversation_language": "de",
+    })
+    assert updated.status_code == 200
+    state = client.get(f"/v1/sessions/{sid}").json()
+    assert state["conversation_language"] == "de"
+    assert state["stt_locale"] == "de-DE"
+    assert state["tts_locale"] == "de-DE"
+
+
 @pytest.fixture()
 def client():
     from app.server import app

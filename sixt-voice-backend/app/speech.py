@@ -13,6 +13,39 @@ from __future__ import annotations
 
 import re
 
+SUPPORTED_LANGUAGES = ("en", "de", "fr")
+STT_LOCALES = {"en": "en-US", "de": "de-DE", "fr": "fr-FR"}
+TTS_LOCALES = {"en": "en-US", "de": "de-DE", "fr": "fr-FR"}
+
+
+def normalize_language(value: str | None) -> str:
+    text = (value or "").strip().lower().replace("_", "-")
+    code = text.split("-", 1)[0]
+    return code if code in SUPPORTED_LANGUAGES else "en"
+
+
+def detect_language(text: str, current: str = "en") -> str:
+    """Detect an explicit language choice or a strong supported-language signal."""
+    low = (text or "").strip().lower()
+    switch_patterns = (
+        ("de", (r"\b(speak|talk|continue|answer)\s+(in\s+)?german\b",
+                 r"\b(auf|sprich|rede|antworten?)\s+deutsch\b", r"\bin deutsch\b")),
+        ("fr", (r"\b(speak|talk|continue|answer)\s+(in\s+)?french\b",
+                 r"\b(en français|parlez(?: français)?|répondez(?: en français)?)\b")),
+        ("en", (r"\b(speak|talk|continue|answer)\s+(in\s+)?english\b",
+                 r"\bin english\b")),
+    )
+    for code, patterns in switch_patterns:
+        if any(re.search(pattern, low) for pattern in patterns):
+            return code
+
+    score = {"en": 0, "de": 0, "fr": 0}
+    score["de"] += len(re.findall(r"\b(ich|und|bitte|münchen|fahr(e|en|t)?|möchte)\b", low))
+    score["fr"] += len(re.findall(r"\b(je|avec|merci|où|voiture|rendez|bonjour|vais)\b", low))
+    score["en"] += len(re.findall(r"\b(the|please|with|going|airport|car|from|good)\b", low))
+    detected = max(score, key=score.get)
+    return detected if score[detected] >= 2 else normalize_language(current)
+
 _END = re.compile(r'([.!?…]+["”)\]]?)(\s+)')
 _SOFT = re.compile(r'([,;:—–])(\s+)')
 _MD = re.compile(r"[*_`#]+")
@@ -22,50 +55,74 @@ _BULLET = re.compile(r"(^|\s)[-•]\s+")
 
 _MONEY = [
     re.compile(r"€\s?(\d+(?:[.,]\d{1,2})?)"),
-    re.compile(r"(\d+(?:[.,]\d{1,2})?)\s?(?:EUR\b|€|euros?\b)", re.I),
-]
-_UNITS = [
-    (re.compile(r"(\d)\s?km/h\b"), r"\1 kilometres per hour"),
-    (re.compile(r"(\d)\s?km\b"), r"\1 kilometres"),
-    (re.compile(r"(\d)\s?m\b(?![a-z])"), r"\1 metres"),
-    (re.compile(r"(\d)\s?h\b"), r"\1 hours"),
-    (re.compile(r"(\d)\s?min\b"), r"\1 minutes"),
-    (re.compile(r"(\d)\s?°\s?C\b"), r"\1 degrees"),
-    (re.compile(r"(\d)\s?(?:C|°)(?=[\s.,!?]|$)"), r"\1 degrees"),
-]
-_WORDS = [
-    (re.compile(r"\be\.g\.", re.I), "for example"),
-    (re.compile(r"\bi\.e\.", re.I), "that is"),
-    (re.compile(r"\bapprox\.", re.I), "about"),
-    (re.compile(r"\bvs\.?(?=\s)", re.I), "versus"),
-    (re.compile(r"\s&\s"), " and "),
-    (re.compile(r"\bkm\b"), "kilometres"),
-    (re.compile(r"(?<=[a-z])/(?=[a-z])", re.I), " or "),
+    re.compile(r"(\d+(?:[.,]\d{1,2})?)\s?(?:EUR\b|€|euros?\b|euro\b)", re.I),
 ]
 _LONG_NUMBER = re.compile(r"\b(?:SIM-)?(\d{7,})\b")
 
 
-def _money(m: re.Match) -> str:
+def _money(m: re.Match, language: str) -> str:
     raw = m.group(1).replace(",", ".")
+    labels = {
+        "en": ("euros", "euro"),
+        "de": ("Euro", "Euro"),
+        "fr": ("euros", "euro"),
+    }
+    plural, singular = labels[language]
     if "." in raw:
         euros, cents = raw.split(".")
         cents = (cents + "0")[:2]
+        label = singular if int(cents) == 1 else plural
         if int(cents) == 0:
-            return f"{int(euros)} euros"
-        return f"{int(euros)} euros {int(cents)}"
-    return f"{int(raw)} euros"
+            return f"{int(euros)} {singular if int(euros) == 1 else plural}"
+        return f"{int(euros)} {label} {int(cents)}"
+    amount = int(raw)
+    return f"{amount} {singular if amount == 1 else plural}"
 
 
-def for_tts(text: str) -> str:
+def for_tts(text: str, language: str = "en") -> str:
+    language = normalize_language(language)
     t = _URL.sub("", text)
     t = _EMOJI.sub("", t)
     t = _BULLET.sub(r"\1", t)
     for rx in _MONEY:
-        t = rx.sub(_money, t)
-    for rx, rep in _UNITS:
+        t = rx.sub(lambda m: _money(m, language), t)
+
+    units = {
+        "en": {
+            "km/h": "kilometres per hour", "km": "kilometres", "m": "metres",
+            "h": "hours", "min": "minutes", "degrees": "degrees",
+        },
+        "de": {
+            "km/h": "Kilometer pro Stunde", "km": "Kilometer", "m": "Meter",
+            "h": "Stunden", "min": "Minuten", "degrees": "Grad",
+        },
+        "fr": {
+            "km/h": "kilomètres par heure", "km": "kilomètres", "m": "mètres",
+            "h": "heures", "min": "minutes", "degrees": "degrés",
+        },
+    }[language]
+    unit_patterns = [
+        (re.compile(r"(\d+(?:[.,]\d+)?)\s?km/h\b"), rf"\1 {units['km/h']}"),
+        (re.compile(r"(\d+(?:[.,]\d+)?)\s?km\b"), rf"\1 {units['km']}"),
+        (re.compile(r"(\d+(?:[.,]\d+)?)\s?m\b(?![a-z])"), rf"\1 {units['m']}"),
+        (re.compile(r"(\d+(?:[.,]\d+)?)\s?h\b"), rf"\1 {units['h']}"),
+        (re.compile(r"(\d+(?:[.,]\d+)?)\s?min\b"), rf"\1 {units['min']}"),
+        (re.compile(r"(\d+(?:[.,]\d+)?)\s?°\s?C\b"), rf"\1 {units['degrees']} Celsius"),
+    ]
+    for rx, rep in unit_patterns:
         t = rx.sub(rep, t)
-    for rx, rep in _WORDS:
-        t = rx.sub(rep, t)
+
+    words = {
+        "en": [(r"\be\.g\.", "for example"), (r"\bi\.e\.", "that is"), (r"\bapprox\.", "about"),
+               (r"\bvs\.?(?=\s)", "versus"), (r"\s&\s", " and "),
+               (r"(?<=[a-z])/(?=[a-z])", " or "), (r"\bkm\b", "kilometres")],
+        "de": [(r"\bz\. ?B\.", "zum Beispiel"), (r"\bu\. ?a\.", "unter anderem"),
+               (r"\bca\.", "circa"), (r"\s&\s", " und "), (r"\bkm\b", "Kilometer")],
+        "fr": [(r"\bp\. ?ex\.", "par exemple"), (r"\benv\.", "environ"),
+               (r"\betc\.", "etcetera"), (r"\s&\s", " et "), (r"\bkm\b", "kilomètres")],
+    }[language]
+    for pattern, rep in words:
+        t = re.sub(pattern, rep, t, flags=re.I)
     t = _LONG_NUMBER.sub(lambda m: " ".join(m.group(1)), t)
     return t
 
@@ -86,8 +143,13 @@ Examples:
 
 _OPENER_BLOCK = re.compile(r"\d|€|\?|\b(booked|reserved|confirmed|available|cost|price|euro|noted|i'll|i will)\b", re.I)
 _QUESTION = re.compile(r"\?\s*$|^\s*(what|how|where|when|which|who|why|can|could|do|does|is|are|will|should|"
-                       r"was|wie|was|wo|wann|welche|kann|muss|brauche ich)\b", re.I)
-QUESTION_OPENERS = {"en": "Let me check that for you.", "de": "Einen Moment, ich schaue nach."}
+                       r"was|wie|wo|wann|welche|kann|muss|brauche ich|quel|quelle|où|quand|comment|qui|pourquoi|"
+                       r"peux|pouvez|est-ce)\b", re.I)
+QUESTION_OPENERS = {
+    "en": "Let me check that for you.",
+    "de": "Einen Moment, ich schaue nach.",
+    "fr": "Un instant, je vérifie cela.",
+}
 
 
 def is_question(user_text: str) -> bool:
@@ -114,17 +176,18 @@ def safe_opener(text: str) -> str | None:
     return t
 
 
-def clean(text: str) -> str:
+def clean(text: str, language: str = "en") -> str:
     text = _MD.sub("", text)
-    text = for_tts(text)
+    text = for_tts(text, language)
     return re.sub(r"\s+", " ", text).strip()
 
 
 class SpeechChunker:
-    def __init__(self, first_soft_min: int = 22):
+    def __init__(self, first_soft_min: int = 22, language: str = "en"):
         self.buf = ""
         self.emitted = 0
         self.first_soft_min = first_soft_min
+        self.language = normalize_language(language)
 
     def feed(self, text: str) -> list[str]:
         self.buf += text
@@ -142,7 +205,7 @@ class SpeechChunker:
                         break
             if m is None:
                 break
-            chunk = clean(self.buf[: m.end(1)])
+            chunk = clean(self.buf[: m.end(1)], self.language)
             self.buf = self.buf[m.end():]
             if chunk:
                 out.append(chunk)
@@ -150,7 +213,7 @@ class SpeechChunker:
         return out
 
     def flush(self) -> str | None:
-        chunk = clean(self.buf)
+        chunk = clean(self.buf, self.language)
         self.buf = ""
         if chunk:
             self.emitted += 1

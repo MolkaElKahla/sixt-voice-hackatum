@@ -73,6 +73,17 @@ def test_chunker_strips_markdown_and_keeps_decimals():
     assert SpeechChunker().feed("That is **3.5 hours** away. ") == ["That is 3.5 hours away."]
 
 
+def test_tts_normalizes_language_units_and_prices():
+    from app.speech import for_tts
+
+    assert for_tts("The 689 km trip costs 82.81 EUR.", "en") == \
+        "The 689 kilometres trip costs 82 euros 81."
+    assert for_tts("Die Strecke 689 km kostet 82.81 EUR.", "de") == \
+        "Die Strecke 689 Kilometer kostet 82 Euro 81."
+    assert for_tts("Le trajet fait 689 km et coûte 82.81 EUR.", "fr") == \
+        "Le trajet fait 689 kilomètres et coûte 82 euros 81."
+
+
 # ---------------------------------------------------------------- the demo journey
 def test_demo_flow_extracts_everything_and_asks_only_whats_missing():
     async def go():
@@ -195,6 +206,19 @@ def test_barge_in_cancels_turn_and_keeps_history_valid():
                 following = {x.get("tool_call_id") for x in s.history[i + 1:i + 1 + len(ids)]}
                 assert ids == following
         assert any(e["type"] == "turn_done" and e["turn_id"] == 2 for e in ev)
+    run(go())
+
+
+def test_interrupt_event_is_immediate_and_tagged():
+    async def go():
+        s, ev = make_session(latency=1.0)
+        await s.start_turn("BMW from Munich Airport to Florence")
+        await asyncio.sleep(0.05)
+        await s.interrupt()
+        interrupted = [e for e in ev if e["type"] == "interrupted"]
+        assert interrupted
+        assert interrupted[-1]["turn_id"] == s._turn_id
+        assert interrupted[-1]["interruption_ms"] >= 0
     run(go())
 
 

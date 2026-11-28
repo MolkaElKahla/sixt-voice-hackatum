@@ -24,6 +24,9 @@ class CreateSession(BaseModel):
     profile: Optional[dict[str, Any]] = None
     session_id: Optional[str] = Field(None, description="Resume this session if it exists")
     model: Optional[str] = Field(None, description="LLM model for this session, e.g. claude-haiku-5.5 or gpt-5-mini@minimal")
+    conversation_language: Optional[str] = Field(None, description="Explicit assistant language: en, de or fr")
+    stt_locale: Optional[str] = None
+    tts_locale: Optional[str] = None
 
 
 class Message(BaseModel):
@@ -42,6 +45,9 @@ class Confirm(BaseModel):
 
 class ClientContext(BaseModel):
     client_context: dict[str, Any]
+    conversation_language: Optional[str] = None
+    stt_locale: Optional[str] = None
+    tts_locale: Optional[str] = None
 
 
 def _mgr(request: Request):
@@ -59,7 +65,9 @@ def _view(s) -> dict:
     return {"session_id": s.session_id, "stage": s.trip.stage, "status": s.trip.status,
             "trip": s.trip_event()["trip"], "draft": s.trip.draft_view(), "summary": s.trip.summary,
             "notifications": s.notifications[-10:], "last_eid": s.last_eid,
-            "model": s.model or s.cfg.llm_model}
+            "model": s.model or s.cfg.llm_model,
+            "conversation_language": s.conversation_language,
+            "stt_locale": s.stt_locale, "tts_locale": s.tts_locale}
 
 
 def _sse(ev: dict) -> str:
@@ -96,6 +104,7 @@ async def create_session(body: CreateSession, request: Request):
     or use POST /sessions/{id}/messages for SSE instead of initial_text."""
     s = await _mgr(request).get_or_create(body.session_id, body.profile)
     s.client_context.update(body.client_context or {})
+    s.update_language(body.conversation_language, body.stt_locale, body.tts_locale)
     if body.model:
         s.model = body.model
     turn_id = None
@@ -141,6 +150,7 @@ async def update_context(sid: str, body: ClientContext, request: Request):
     """Device context: locale, city, location, calendar_events (EventKit), flight_number..."""
     s = await _session(request, sid)
     s.client_context.update(body.client_context)
+    s.update_language(body.conversation_language, body.stt_locale, body.tts_locale)
     s._persist()
     return {"ok": True}
 

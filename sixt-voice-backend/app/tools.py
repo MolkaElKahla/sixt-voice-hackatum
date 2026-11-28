@@ -155,8 +155,9 @@ class ToolRuntime:
 
     @property
     def language(self) -> str:
-        loc = (self.client_context() or {}).get("locale") or (self.cfg.language if self.cfg else "en")
-        return str(loc).replace("_", "-").split("-")[0] or "en"
+        ctx = self.client_context() or {}
+        return str(ctx.get("conversation_language") or
+                   (ctx.get("language") if ctx.get("language") in ("en", "de", "fr") else "en"))
 
     async def llm_schemas(self) -> list[dict]:
         if not self.uses_remote_mcp:

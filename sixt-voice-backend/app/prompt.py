@@ -74,7 +74,8 @@ OPENER_RULE = ("- A short acknowledgment of the customer's words has ALREADY bee
 SPEAK_FIRST_PREFIX = "- SPEAK FIRST, THEN LOOK UP."
 
 
-def build_system_prompt(trip: TripState, profile: dict, client_context: dict, tz: str, opener: bool = False) -> str:
+def build_system_prompt(trip: TripState, profile: dict, client_context: dict, tz: str, opener: bool = False,
+                        conversation_language: str = "en") -> str:
     now = datetime.now(ZoneInfo(tz)).strftime("%A %Y-%m-%d %H:%M") + f" ({tz})"
     ctx = {k: v for k, v in (client_context or {}).items() if k != "calendar_events"}
     if (client_context or {}).get("calendar_events"):
@@ -84,6 +85,9 @@ def build_system_prompt(trip: TripState, profile: dict, client_context: dict, tz
     if opener:
         lines = template.split("\n")
         template = "\n".join(OPENER_RULE if line.startswith(SPEAK_FIRST_PREFIX) else line for line in lines)
+    template = template.replace(
+        "- Reply in the customer's language and follow them if they switch.",
+        f"- Speak in {conversation_language}. Follow an explicit language switch immediately and preserve it thereafter.")
     return template.format(
         name=profile.get("name", "there"),
         now=now,
@@ -96,10 +100,11 @@ def build_system_prompt(trip: TripState, profile: dict, client_context: dict, tz
     )
 
 
-def build_mcp_system_prompt(client_context: dict, tz: str) -> str:
+def build_mcp_system_prompt(client_context: dict, tz: str, conversation_language: str = "en") -> str:
     """Debug-only prompt for AGENT_TOOLSET=raw_mcp (the LLM drives the raw SIXT MCP tools)."""
     now = datetime.now(ZoneInfo(tz)).strftime("%A %Y-%m-%d %H:%M") + f" ({tz})"
-    return f"""You are the Sixt voice assistant. Keep spoken replies concise and conversational, and reply in the user's language.
+    return f"""You are the Sixt voice assistant. Keep spoken replies concise and conversational.
+Speak in {conversation_language}. Follow an explicit language switch immediately and preserve it thereafter.
 
 Use the available MCP tools for Sixt rental and reservation information. Their descriptions and schemas define valid arguments and required step order. Never invent IDs, locations, availability, prices, or customer details. Present choices returned by tools and let the user choose.
 

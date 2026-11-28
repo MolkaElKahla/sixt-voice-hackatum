@@ -15,6 +15,35 @@ def test_safe_opener_blocks_anything_factual():
         assert safe_opener(bad) is None, bad
 
 
+def test_language_contract_defaults_switches_and_preserves():
+    from app.speech import STT_LOCALES, TTS_LOCALES, detect_language
+
+    assert detect_language("I'm going to Munich", "en") == "en"
+    assert detect_language("Sprich bitte auf Deutsch", "en") == "de"
+    assert detect_language("Répondez en français, s'il vous plaît", "de") == "fr"
+    assert detect_language("Please continue in English", "fr") == "en"
+    assert STT_LOCALES == {"en": "en-US", "de": "de-DE", "fr": "fr-FR"}
+    assert TTS_LOCALES == {"en": "en-US", "de": "de-DE", "fr": "fr-FR"}
+
+    async def go():
+        s, ev = make_session(llm=TwoModelLLM(), latency=0.0)
+        s.opener_model = "fast"
+        s.update_language("fr", "en-US", "de-DE")
+        assert s.stt_locale == "fr-FR" and s.tts_locale == "fr-FR"
+        await s.start_turn("Sprich bitte auf Deutsch")
+        await s.wait_idle()
+        assert s.conversation_language == "de"
+        assert s.stt_locale == "de-DE"
+        assert s.tts_locale == "de-DE"
+        assert s.client_context["conversation_language"] == "de"
+        await s.start_turn("Please continue in English")
+        await s.wait_idle()
+        assert s.conversation_language == "en"
+        assert s.stt_locale == "en-US"
+        assert s.tts_locale == "en-US"
+    run(go())
+
+
 class TwoModelLLM:
     """Fast model answers instantly; main model is the scripted agent (slower)."""
 
