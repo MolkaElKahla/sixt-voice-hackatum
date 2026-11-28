@@ -1,9 +1,9 @@
 """LLM clients. Both implement:  async stream(messages, tools) -> AsyncIterator[LLMEvent]
 
-OpenAICompatLLM  : streaming /chat/completions with tool calls (Sixt gateway).
-ScriptedLLM      : deterministic rule-based fake, for testing the plumbing
-                   without any network. NOT intelligent; real behavior comes
-                   from the gateway model + the system prompt.
+OpenAICompatLLM  : streaming /chat/completions with tool calls (SIXT HackaTUM gateway,
+                   OpenAI-compatible; model configured via LLM_MODEL).
+ScriptedLLM      : deterministic rule-based fake, for tests and offline demos.
+                   NOT intelligent; real behaviour comes from the gateway model + app/prompt.py.
 """
 from __future__ import annotations
 
@@ -98,8 +98,14 @@ class OpenAICompatLLM:
 
 # --------------------------------------------------------------------------
 WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
-PLACES = ["munich airport", "frankfurt airport", "munich", "frankfurt", "berlin", "hamburg",
-          "salzburg", "innsbruck", "stuttgart", "cologne"]
+PICKUP_PLACES = ["munich airport", "frankfurt airport", "munich", "frankfurt", "berlin", "hamburg", "stuttgart",
+                 "cologne", "salzburg", "innsbruck"]
+DEST_PLACES = ["florence", "milan", "rome", "venice", "verona", "lake garda", "bologna", "salzburg", "innsbruck",
+               "vienna", "zurich", "paris", "prague", "berlin", "hamburg", "italy", "austria", "switzerland",
+               "france", "tuscany"]
+BRANDS = ["bmw", "audi", "mercedes", "vw", "volkswagen", "mini", "porsche", "tesla", "skoda", "volvo"]
+YES = r"\s*(yes|yeah|yep|ok|okay|sure|sounds good|go ahead|do it|perfect|great|book it|let's do it)\b.*"
+NO = r"\s*(no|nope|no thanks|skip|not needed|without)\b.*"
 
 
 def _next_weekday(name: str, after: datetime) -> datetime:
@@ -107,8 +113,19 @@ def _next_weekday(name: str, after: datetime) -> datetime:
     return (after + timedelta(days=delta)).replace(hour=10, minute=0, second=0, microsecond=0)
 
 
+def _hour(h: str, m: str | None, ampm: str | None) -> tuple[int, int]:
+    hour, minute = int(h), int(m or 0)
+    if ampm == "pm" and hour < 12:
+        hour += 12
+    if ampm == "am" and hour == 12:
+        hour = 0
+    return hour, minute
+
+
 class ScriptedLLM:
-    """Tiny rule-based stand-in. Reads the draft out of the system prompt."""
+    """Deterministic, rule-based stand-in that drives the journey tools. NOT intelligent:
+    it exists so tests and offline demos exercise the real plumbing. Real behaviour
+    comes from the gateway model + app/prompt.py."""
 
     def __init__(self, latency: float = 1.0):
         self.latency = latency
@@ -119,168 +136,288 @@ class ScriptedLLM:
             yield LLMEvent("text", text=w)
 
     @staticmethod
-    def _call(name: str, args: dict) -> LLMEvent:
-        return LLMEvent("tool_calls", tool_calls=[{"id": f"call_{uuid.uuid4().hex[:8]}", "name": name,
-                                                   "arguments": json.dumps(args)}])
-
-    @staticmethod
     def _multi(calls: list[tuple[str, dict]]) -> LLMEvent:
         return LLMEvent("tool_calls", tool_calls=[
             {"id": f"call_{uuid.uuid4().hex[:8]}", "name": n, "arguments": json.dumps(a)} for n, a in calls])
 
-    def _parse(self, text: str, draft: dict) -> dict:
+    # ------------------------------------------------------------------ understanding
+    def _parse(self, text: str, trip: dict) -> dict:
         t = text.lower()
         f: dict = {}
-        cities = sorted([(t.find(p), p) for p in PLACES if p in t])
-        # drop "munich" if "munich airport" matched at the same spot
-        cities = [c for c in cities if not any(o != c and o[0] == c[0] and len(o[1]) > len(c[1]) for o in cities)]
-        if cities and not draft.get("pickup_location"):
-            f["pickup_location"] = cities[0][1].title()
-        m = re.search(r"\b(?:to|drop(?:ping)?(?: it)?(?: off)? (?:in|at))\s+(" + "|".join(PLACES) + r")\b", t)
-        if m and m.group(1).title() != (f.get("pickup_location") or draft.get("pickup_location") or "").title():
-            f["dropoff_location"] = m.group(1).title()
-        elif len(cities) > 1 and cities[1][1] != cities[0][1] and not draft.get("dropoff_location"):
-            f["dropoff_location"] = cities[1][1].title()
-
         now = datetime.now()
-        tm = re.search(r"\bat (\d{1,2})(?::(\d\d))?\s*(am|pm)?", t)
-        hour, minute = 10, 0
-        if tm:
-            hour, minute = int(tm.group(1)), int(tm.group(2) or 0)
-            if tm.group(3) == "pm" and hour < 12:
-                hour += 12
-        found = [(t.find(w), w) for w in WEEKDAYS if w in t]
-        if "tomorrow" in t:
-            found.append((t.find("tomorrow"), "tomorrow"))
-        found.sort()
-        have_pick = draft.get("pickup_at")
-        dates = []
-        for _, w in found:
-            d = (now + timedelta(days=1)) if w == "tomorrow" else _next_weekday(w, now)
-            dates.append(d.replace(hour=hour, minute=minute))
-        if "weekend" in t and not dates:
+
+        def first(places, pattern=None):
+            hits = []
+            for p in places:
+                for m in re.finditer(rf"\b{re.escape(p)}\b", t):
+                    hits.append((m.start(), p))
+            hits.sort(key=lambda x: (x[0], -len(x[1])))
+            out = []
+            for pos, p in hits:
+                if not any(pos >= q and pos < q + len(pp) for q, pp in out):
+                    out.append((pos, p))
+            return out
+
+        dest = re.search(r"\b(?:to|in|towards|visit(?:ing)?|heading to|going to)\s+(" + "|".join(DEST_PLACES) + r")\b", t)
+        if dest:
+            f["destination"] = dest.group(1).title()
+        origin = re.search(r"\b(?:from|at|pick(?:ing)? (?:it )?up (?:at|in|from)?)\s*(" + "|".join(PICKUP_PLACES) + r")\b", t)
+        if origin and not trip.get("pickup_location"):
+            f["pickup_location"] = origin.group(1).title()
+        elif not trip.get("pickup_location"):
+            for pos, p in first(PICKUP_PLACES):
+                if dest and dest.start(1) <= pos < dest.end(1):
+                    continue
+                f["pickup_location"] = p.title()
+                break
+        drop = re.search(r"\b(?:drop(?:ping)?(?: it)?(?: off)?|return(?: it)?) (?:in|at)\s+(" + "|".join(PICKUP_PLACES + DEST_PLACES) + r")\b", t)
+        if drop:
+            f["dropoff_location"] = drop.group(1).title()
+
+        mentions = []
+        for m in re.finditer(r"\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday|tomorrow)\b"
+                             r"(?:\s+(?:at\s+)?(\d{1,2})(?::(\d\d))?\s*(am|pm)?)?", t):
+            day = (now + timedelta(days=1)).replace(hour=10, minute=0, second=0, microsecond=0) \
+                if m.group(1) == "tomorrow" else _next_weekday(m.group(1), now)
+            if m.group(2) and (m.group(4) or m.group(0).find(" at ") >= 0 or ":" in (m.group(0) or "")):
+                h, mi = _hour(m.group(2), m.group(3), m.group(4))
+                day = day.replace(hour=h, minute=mi)
+            mentions.append(day)
+        lone = re.search(r"\bat (\d{1,2})(?::(\d\d))?\s*(am|pm)\b", t)
+        if lone and mentions and mentions[0].hour == 10:
+            h, mi = _hour(lone.group(1), lone.group(2), lone.group(3))
+            mentions[0] = mentions[0].replace(hour=h, minute=mi)
+        have_pick = trip.get("pickup_at")
+        if "weekend" in t and not mentions and not have_pick:
             fri = _next_weekday("friday", now).replace(hour=17)
-            dates = [fri, (fri + timedelta(days=2)).replace(hour=18)]
-        dur = re.search(r"for (\d+) days?", t)
-        if dates:
+            mentions = [fri, (fri + timedelta(days=2)).replace(hour=18)]
+        if mentions:
             if not have_pick:
-                f["pickup_at"] = dates[0].strftime("%Y-%m-%dT%H:%M")
-                if len(dates) > 1:
-                    d1 = dates[1] if dates[1] > dates[0] else dates[1] + timedelta(days=7)
+                f["pickup_at"] = mentions[0].strftime("%Y-%m-%dT%H:%M")
+                if len(mentions) > 1:
+                    d1 = mentions[1] if mentions[1] > mentions[0] else mentions[1] + timedelta(days=7)
                     f["dropoff_at"] = d1.strftime("%Y-%m-%dT%H:%M")
             else:
-                d1 = dates[-1]
-                if d1 <= datetime.fromisoformat(have_pick):
+                d1 = mentions[-1]
+                p = datetime.fromisoformat(have_pick)
+                if d1.date() == p.date() or d1 <= p:
                     d1 += timedelta(days=7)
+                if d1.hour == 10 and re.search(r"\b(back|return)", t):
+                    d1 = d1.replace(hour=p.hour)
                 f["dropoff_at"] = d1.strftime("%Y-%m-%dT%H:%M")
+        dur = re.search(r"for (\d+) days?", t)
         if dur and (f.get("pickup_at") or have_pick):
             p = datetime.fromisoformat(f.get("pickup_at") or have_pick)
             f["dropoff_at"] = (p + timedelta(days=int(dur.group(1)))).strftime("%Y-%m-%dT%H:%M")
 
-        trip: dict = {}
+        travellers: dict = {}
+        if re.search(r"\b(boyfriend|girlfriend|wife|husband|partner|friend)\b", t):
+            travellers["adults"] = 2
+        kids = re.search(r"(\d+) (?:kids|children)", t)
+        if kids or re.search(r"\b(kids|children|family)\b", t):
+            travellers["children"] = int(kids.group(1)) if kids else 2
+            travellers.setdefault("adults", 2)
+        pets = [p for p in ("dog", "cat") if re.search(rf"\b{p}s?\b", t)]
+        if pets:
+            travellers["pets"] = pets
+        if travellers:
+            f["travellers"] = travellers
+        pref: dict = {}
+        brands = [b for b in BRANDS if re.search(rf"\b{b}\b", t)]
+        if brands:
+            pref["brands"] = [b.upper() if len(b) <= 3 else b.title() for b in brands]
+        for w, c in (("comfortable", "comfortable"), ("comfort", "comfortable"), ("sporty", "sporty"),
+                     ("cheap", "economical"), ("luxury", "luxury")):
+            if w in t:
+                pref["comfort"] = c
+                break
+        budget = re.search(r"(?:budget|under|max(?:imum)?)\D{0,10}(\d{2,5})", t)
+        if budget:
+            pref["budget_total"] = float(budget.group(1))
+        if pref:
+            f["preferences"] = pref
+        fl = re.search(r"\b([A-Z]{2}\s?\d{3,4})\b", text)
+        if fl:
+            f["flight_number"] = fl.group(1)
+
+        trip_soft: dict = {}
         if "ski" in t or "snowboard" in t:
-            trip.update(purpose="ski trip", luggage="ski gear")
-        if "friends" in t:
-            trip["party"] = "group of friends"
-        if "family" in t or "kids" in t:
-            trip["party"] = "family"
+            trip_soft.update(purpose="ski trip", luggage="ski gear")
         if "business" in t or "meeting" in t:
-            trip["purpose"] = "business"
-        if trip:
-            f["trip"] = trip
-        for cls in ("convertible", "suv", "electric", "compact", "premium", "van"):
-            if cls in t:
+            trip_soft["purpose"] = "business"
+        if pets and travellers.get("adults") == 2:
+            trip_soft["party"] = "couple with a " + pets[0]
+        if trip_soft:
+            f["trip"] = trip_soft
+        for cls in ("convertible", "suv", "electric", "wagon", "van"):
+            if re.search(rf"\b{cls}\b", t):
                 f["vehicle_class"] = {"suv": "SUV"}.get(cls, cls.title())
         if "manual" in t:
             f["transmission"] = "manual"
         return f
 
-    QUESTIONS = {
-        "pickup_location": "Where would you like to pick it up?",
-        "pickup_at": "When do you need it?",
-        "dropoff_at": "And when will you bring it back?",
-    }
+    @staticmethod
+    def _question(missing: list[str]) -> str:
+        m = set(missing)
+        if m == {"pickup_location", "pickup_at", "dropoff_at"}:
+            return "Where should I have the car ready, and when do you want to pick it up and bring it back?"
+        if m == {"pickup_location", "dropoff_at"}:
+            return "Where should I have it ready, and when will you bring it back?"
+        if m == {"pickup_location", "pickup_at"}:
+            return "Where should I have it ready, and when do you want to pick it up?"
+        if m == {"pickup_at", "dropoff_at"}:
+            return "When do you want to pick it up, and when are you back?"
+        if m == {"pickup_location"}:
+            return "Where should I have the car ready for you?"
+        if m == {"pickup_at"}:
+            return "When would you like to pick it up?"
+        return "And when will you bring it back?"
 
+    @staticmethod
+    def _last_recs(messages: list[dict]) -> list[dict]:
+        for m in reversed(messages):
+            if m.get("role") == "tool" and m.get("name") in ("select_vehicle", "get_recommendations"):
+                try:
+                    return json.loads(m["content"]).get("recommendations") or []
+                except (json.JSONDecodeError, AttributeError):
+                    return []
+        return []
+
+    @staticmethod
+    def _offered(recs: list[dict]) -> list[dict]:
+        """The (at most two) paid recommendations the scripted agent actually spoke about."""
+        return [r for r in recs if r.get("needs_yes") and (r.get("action") or {}).get("kind")
+                in ("add_addon", "select_mileage")][:2]
+
+    # ------------------------------------------------------------------ dialogue policy
     async def stream(self, messages: list[dict], tools: list[dict]) -> AsyncIterator[LLMEvent]:
         await asyncio.sleep(0.15 * self.latency)  # fake time-to-first-token
         sysmsg = messages[0]["content"]
-        draft = json.loads(re.search(r"<draft>(.*?)</draft>", sysmsg, re.S).group(1))
+        trip = json.loads(re.search(r"<trip>(.*?)</trip>", sysmsg, re.S).group(1))
         missing = json.loads(re.search(r"<missing>(.*?)</missing>", sysmsg, re.S).group(1))
         last_user = max(i for i, m in enumerate(messages) if m["role"] == "user")
         turn = messages[last_user + 1:]
         user_text = messages[last_user]["content"]
+        low = user_text.lower()
 
         # ---- first step of the turn
         if not turn:
-            f = self._parse(user_text, draft)
-            if not f and re.fullmatch(r"\s*(yes|yeah|yep|ok|okay|sure|sounds good|go ahead)\W*", user_text.lower()):
-                if draft.get("status") == "quoted":
-                    async for e in self._say("Great, setting it up."):
+            f = self._parse(user_text, trip)
+            recs = self._offered(self._last_recs(messages))
+            if trip.get("status") == "quoted":
+                if re.fullmatch(YES, low):
+                    async for e in self._say("Great, adding that. "):
                         yield e
-                    yield self._call("create_draft_booking", {})
+                    cfg: dict = {}
+                    for r in recs:
+                        a = r["action"]
+                        if a["kind"] == "select_mileage":
+                            cfg["mileage"] = "unlimited"
+                        else:
+                            cfg.setdefault("addons", []).append(a["code"])
+                    yield self._multi([("update_trip", {"accept_recommendations": [r["id"] for r in recs]}),
+                                       ("configure_booking", cfg)])
                     return
-                if "pickup_location" in missing:
-                    f = {"pickup_location": "Munich Airport"}
-            if f:
-                async for e in self._say("Got it. "):
-                    yield e
-                yield self._call("update_booking_draft", f)
-                return
-            if draft.get("status") == "awaiting_confirmation":
+                if re.fullmatch(NO, low) and not f:
+                    async for e in self._say("No problem, leaving those out. "):
+                        yield e
+                    yield self._multi([("update_trip", {"reject_recommendations": [r["id"] for r in recs]}),
+                                       ("configure_booking", {})])
+                    return
+            if trip.get("status") == "awaiting_confirmation" and not f:
                 async for e in self._say("Everything's ready. Just tap Confirm when you're happy."):
                     yield e
                 return
-            q = self.QUESTIONS[missing[0]] if missing else "Anything you'd like to change?"
-            async for e in self._say(q):
+            if trip.get("status") == "confirmed" and re.search(r"\b(pick ?up|where|keys|check.?in|documents|return)\b", low):
+                yield self._multi([("get_journey_info", {})])
+                return
+            if not f and re.fullmatch(YES, low) and "pickup_location" in missing:
+                f = {"pickup_location": "Munich Airport"}
+            if f:
+                ack = "Got it. "
+                if (f.get("preferences") or {}).get("brands") and (f.get("travellers") or {}).get("pets"):
+                    ack = f"Lovely. I'll focus on {f['preferences']['brands'][0]}s with room for everyone and the dog. "
+                async for e in self._say(ack):
+                    yield e
+                calls = [("update_trip", f)]
+                merged_missing = [m for m in missing if not f.get(m)]
+                if f.get("destination") or trip.get("destination") or trip.get("pickup_location") or f.get("pickup_location"):
+                    calls.append(("get_trip_context", {}))
+                if not merged_missing:
+                    calls += [("search_vehicles", {}), ("get_recommendations", {})]
+                yield self._multi(calls)
+                return
+            async for e in self._say(self._question(missing) if missing else "Anything you'd like to change?"):
                 yield e
             return
 
         # ---- follow-up steps (after tool results)
         results = {m["name"]: json.loads(m["content"]) for m in turn if m["role"] == "tool"}
-        last = turn[-1]
-        name = last.get("name")
+        names = set(results)
 
-        if name == "update_booking_draft":
-            r = results["update_booking_draft"]
-            if r.get("errors"):
+        if names & {"configure_booking"}:
+            r = results["configure_booking"]
+            if r.get("error"):
+                async for e in self._say("Hmm, I couldn't finalise that. Let me know what you'd like to change."):
+                    yield e
+                return
+            async for e in self._say(f"Here's the final summary: {r['total']} in total, payment at pickup. "
+                                     "Tap Confirm when you're happy."):
+                yield e
+            return
+
+        if "select_vehicle" in names:
+            r = results["select_vehicle"]
+            if r.get("error"):
+                async for e in self._say("That car just went, let me look again."):
+                    yield e
+                yield self._multi([("search_vehicles", {})])
+                return
+            recs = self._offered(r.get("recommendations") or [])
+            if recs:
+                bits = [f"{x['title'].lower()} for about {round(x['cost_delta'] or 0)} euros" for x in recs]
+                async for e in self._say("I've held it for you. I'd also suggest " + " and ".join(bits) + ". Shall I add that?"):
+                    yield e
+                return
+            yield self._multi([("configure_booking", {})])
+            return
+
+        if "update_trip" in names and "search_vehicles" not in names:
+            r = results["update_trip"]
+            if r.get("errors") and not r.get("changed"):
                 async for e in self._say("Sorry, I didn't catch those dates. Could you say them again?"):
                     yield e
                 return
             if r["missing"]:
-                async for e in self._say(self.QUESTIONS[r["missing"][0]]):
+                async for e in self._say(self._question(r["missing"])):
                     yield e
                 return
-            async for e in self._say("Perfect. Let me see what fits that trip. "):
-                yield e
-            yield self._multi([("get_trip_context", {}), ("search_vehicles", {})])
-            return
+            if r.get("invalidated") or "search_vehicles" not in names:
+                async for e in self._say("Perfect. Let me see what fits. "):
+                    yield e
+                yield self._multi([("search_vehicles", {}), ("get_trip_context", {}), ("get_recommendations", {})])
+                return
 
-        if name in ("search_vehicles", "get_trip_context") and "search_vehicles" in results:
-            offers = results["search_vehicles"].get("offers", [])
-            ctx = results.get("get_trip_context", {})
-            weather = (ctx.get("weather") or {}) if isinstance(ctx, dict) else {}
-            snow = isinstance(weather, dict) and weather.get("condition") == "snow"
-            pick = next((o for o in offers if snow and o["drivetrain"] == "AWD"), offers[0] if offers else None)
-            if not pick:
+        if "search_vehicles" in names:
+            s = results["search_vehicles"]
+            offers = s.get("offers") or []
+            if s.get("error") or not offers:
                 async for e in self._say("I couldn't find anything for those dates. Want to try different ones?"):
                     yield e
                 return
-            why = "There's snow in the forecast, so " if snow else ""
-            async for e in self._say(f"{why}I'd go with the {pick['model']}. "):
+            pick = offers[0]
+            why = f", {pick['reasons'][0]}" if pick.get("reasons") else ""
+            ctx = results.get("get_trip_context") or {}
+            route = ctx.get("route") or {}
+            lead = f"It's about {route['duration_h']} hours to {route['to']}. " if route.get("duration_h") else ""
+            async for e in self._say(f"{lead}I'd go with the {pick['title']}{why}. That's {round(pick['total'])} euros. "):
                 yield e
-            extras = ["snow_chains"] if snow else []
-            yield self._call("get_quote", {"offer_id": pick["offer_id"], "extras": extras})
+            yield self._multi([("select_vehicle", {"offer_id": pick["offer_id"]})])
             return
 
-        if name == "get_quote":
-            q = results["get_quote"]
-            async for e in self._say(f"That comes to about {round(q['total'])} euros with free cancellation. I'll set it up."):
-                yield e
-            yield self._call("create_draft_booking", {})
-            return
-
-        if name == "create_draft_booking":
-            async for e in self._say("All set. Take a look and tap Confirm when you're ready."):
+        if "get_journey_info" in names:
+            j = results["get_journey_info"]
+            async for e in self._say(j["pickup"]["instruction"]):
                 yield e
             return
 

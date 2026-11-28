@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "sixt-stage": {
+      "type": "http",
+      "url": "https://hackatum26-mcp-stage.goorange.sixt.com/customer/mcp"
+    }
+  }
+}

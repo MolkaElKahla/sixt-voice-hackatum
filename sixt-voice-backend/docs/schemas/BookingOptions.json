@@ -1,0 +1,250 @@
+{
+  "$defs": {
+    "Option": {
+      "properties": {
+        "kind": {
+          "enum": [
+            "mileage",
+            "protection",
+            "addon"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "code": {
+          "title": "Code",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "amount": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Amount"
+        },
+        "unit": {
+          "default": "unknown",
+          "title": "Unit",
+          "type": "string"
+        },
+        "currency": {
+          "default": "EUR",
+          "title": "Currency",
+          "type": "string"
+        },
+        "price_label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Price Label"
+        },
+        "cost_for_rental": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cost For Rental"
+        },
+        "selected": {
+          "default": false,
+          "title": "Selected",
+          "type": "boolean"
+        },
+        "is_protection": {
+          "default": false,
+          "title": "Is Protection",
+          "type": "boolean"
+        },
+        "included_km": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Included Km"
+        },
+        "unlimited": {
+          "default": false,
+          "title": "Unlimited",
+          "type": "boolean"
+        },
+        "extra_km_cost": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Extra Km Cost"
+        },
+        "deductible": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Deductible"
+        },
+        "features": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Features",
+          "type": "array"
+        },
+        "max_quantity": {
+          "default": 1,
+          "title": "Max Quantity",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kind",
+        "code",
+        "name"
+      ],
+      "title": "Option",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "booking_id": {
+      "title": "Booking Id",
+      "type": "string"
+    },
+    "vehicle_title": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Vehicle Title"
+    },
+    "total": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Total"
+    },
+    "total_display": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Total Display"
+    },
+    "currency": {
+      "default": "EUR",
+      "title": "Currency",
+      "type": "string"
+    },
+    "days": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Days"
+    },
+    "mileage": {
+      "items": {
+        "$ref": "#/$defs/Option"
+      },
+      "title": "Mileage",
+      "type": "array"
+    },
+    "protection": {
+      "items": {
+        "$ref": "#/$defs/Option"
+      },
+      "title": "Protection",
+      "type": "array"
+    },
+    "addons": {
+      "items": {
+        "$ref": "#/$defs/Option"
+      },
+      "title": "Addons",
+      "type": "array"
+    },
+    "missing_driver_fields": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Missing Driver Fields",
+      "type": "array"
+    },
+    "source": {
+      "default": "mock",
+      "title": "Source",
+      "type": "string"
+    }
+  },
+  "required": [
+    "booking_id"
+  ],
+  "title": "BookingOptions",
+  "type": "object"
+}

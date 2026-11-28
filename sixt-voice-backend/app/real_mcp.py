@@ -1,51 +1,87 @@
-"""Real Sixt MCP client: SKELETON, UNTESTED until we have the server spec.
+"""Low-level client for the real Sixt MCP server (Streamable HTTP, MCP 2.x).
 
-Same interface as MockSixtMCP: `call_tool(name, args) -> dict`.
-Things to confirm once you have the MCP docs:
-  1. transport (streamable HTTP vs SSE) and auth (bearer? mTLS? per-user token?)
-  2. real tool names + argument schemas -> map them inside `call_tool`
-     (the LLM-facing tool names in tools.py stay the same, only this adapter changes)
-  3. whether results come back as JSON text or structured content
-Requires:  pip install mcp
+`call_tool(name, args) -> dict` with the server's own tool names. The domain
+translation (SuggestLocations -> SelectLocation -> GetOffers -> ...) lives in
+`app/sixt/real.py`; this module only moves JSON.
+
+The connection's async contexts (anyio task groups) must be entered and exited
+in the same task, but our sessions are used from many tasks (WebSocket turns,
+REST requests). So a dedicated runner task owns the connection for its whole
+life and `close()` just signals it.
 """
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 from contextlib import AsyncExitStack
+
+log = logging.getLogger("real_mcp")
 
 
 class RealSixtMCP:
-    known_places: list[str] = []  # fill from a list_branches tool at connect time
+    known_places: list[str] = []
 
     def __init__(self, url: str, token: str = ""):
         self.url, self.token = url, token
-        self._stack: AsyncExitStack | None = None
         self._session = None
+        self._runner: asyncio.Task | None = None
+        self._stop: asyncio.Event | None = None
+        self._lock = asyncio.Lock()
 
-    async def connect(self):
+    # ------------------------------------------------------------------ connection
+    async def connect(self) -> None:
+        loop = asyncio.get_running_loop()
+        ready: asyncio.Future = loop.create_future()
+        self._stop = asyncio.Event()
+        self._runner = asyncio.create_task(self._run(ready, self._stop), name="mcp-connection")
+        await ready  # raises if the connection failed
+
+    async def _run(self, ready: asyncio.Future, stop: asyncio.Event) -> None:
         import httpx2
         from mcp import ClientSession
         from mcp.client.streamable_http import streamable_http_client
 
-        self._stack = AsyncExitStack()
-        headers = {"Authorization": f"Bearer {self.token}"} if self.token else None
-        http_client = httpx2.AsyncClient(headers=headers or {})
+        headers = {"Authorization": f"Bearer {self.token}"} if self.token else {}
         try:
-            await self._stack.enter_async_context(http_client)
-            read, write = await self._stack.enter_async_context(
-                streamable_http_client(self.url, http_client=http_client)
-            )
-            self._session = await self._stack.enter_async_context(ClientSession(read, write))
-            await self._session.initialize()
-        except BaseException:
-            await self._stack.aclose()
-            self._stack = None
+            async with AsyncExitStack() as stack:
+                http_client = httpx2.AsyncClient(headers=headers, timeout=60)
+                await stack.enter_async_context(http_client)
+                read, write = await stack.enter_async_context(
+                    streamable_http_client(self.url, http_client=http_client))
+                session = await stack.enter_async_context(ClientSession(read, write))
+                await session.initialize()
+                self._session = session
+                ready.set_result(True)
+                await stop.wait()
+        except BaseException as e:  # noqa: BLE001
+            if not ready.done():
+                ready.set_exception(e if isinstance(e, Exception) else RuntimeError(str(e)))
+            elif not isinstance(e, asyncio.CancelledError):
+                log.warning("MCP connection ended: %s", e)
+        finally:
             self._session = None
-            raise
 
+    async def _ensure(self) -> None:
+        if self._session is None or self._runner is None or self._runner.done():
+            await self.close()
+            await self.connect()
+
+    async def close(self) -> None:
+        if self._stop is not None:
+            self._stop.set()
+        if self._runner is not None:
+            try:
+                await asyncio.wait_for(asyncio.shield(self._runner), timeout=5)
+            except BaseException:  # noqa: BLE001
+                self._runner.cancel()
+        self._runner, self._stop, self._session = None, None, None
+
+    # ------------------------------------------------------------------ listing
     async def _list_all(self, method_name: str, collection_name: str) -> list:
         from mcp.types import PaginatedRequestParams
 
+        await self._ensure()
         entries = []
         cursor = None
         while True:
@@ -80,22 +116,45 @@ class RealSixtMCP:
         return [p.model_dump(mode="json", exclude_none=True) for p in prompts]
 
     async def read_resource(self, uri: str) -> dict:
+        await self._ensure()
         result = await self._session.read_resource(uri)
         return result.model_dump(mode="json", exclude_none=True)
 
-    async def call_tool(self, name: str, args: dict) -> dict:
-        # TODO: translate our internal names/args to the real MCP tool names/args here.
-        res = await self._session.call_tool(name, args)
-        if res.isError:
-            return {"error": "".join(getattr(c, "text", "") for c in res.content)[:300]}
-        if getattr(res, "structuredContent", None):
-            return res.structuredContent
-        text = "".join(getattr(c, "text", "") for c in res.content)
+    # ------------------------------------------------------------------ tools
+    @staticmethod
+    def _decode(res) -> dict:
+        is_error = getattr(res, "is_error", None)
+        if is_error is None:
+            is_error = getattr(res, "isError", False)
+        text = "".join(getattr(c, "text", "") or "" for c in (res.content or []))
+        if is_error:
+            return {"error": text[:600] or "tool error"}
+        structured = getattr(res, "structured_content", None)
+        if structured is None:
+            structured = getattr(res, "structuredContent", None)
+        if structured:
+            return structured
         try:
-            return json.loads(text)
+            out = json.loads(text)
+            return out if isinstance(out, dict) else {"result": out}
         except json.JSONDecodeError:
             return {"text": text}
 
-    async def close(self):
-        if self._stack:
-            await self._stack.aclose()
+    async def call_tool(self, name: str, args: dict) -> dict:
+        for attempt in (1, 2):
+            try:
+                async with self._lock:  # only (re)connecting is serialized; calls may run concurrently
+                    await self._ensure()
+                    session = self._session
+                res = await session.call_tool(name, args)
+                return self._decode(res)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001
+                if attempt == 2:
+                    log.warning("MCP %s failed: %s", name, e)
+                    return {"error": f"Sixt service unavailable: {type(e).__name__}: {e}"[:400]}
+                log.info("MCP %s failed (%s); reconnecting once", name, e)
+                async with self._lock:
+                    await self.close()
+        return {"error": "unreachable"}

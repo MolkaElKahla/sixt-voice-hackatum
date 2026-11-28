@@ -14,6 +14,7 @@ except ImportError:  # dotenv is optional
 
 @dataclass(frozen=True)
 class Config:
+    # LLM
     llm_mode: str = "mock"
     llm_base_url: str = ""
     llm_api_key: str = ""
@@ -22,12 +23,40 @@ class Config:
     llm_auth_scheme: str = "Bearer"
     llm_extra_headers: dict = field(default_factory=dict)
     llm_temperature: float = 0.4
+    # Sixt
     mcp_mode: str = "mock"
     mcp_url: str = ""
     mcp_auth_token: str = ""
+    agent_toolset: str = "journey"          # journey | raw_mcp (debug: hand raw MCP tools to the LLM)
+    confirm_mode: str = "real_with_fallback"  # real_with_fallback | real | simulated
+    demo_driver: dict = field(default_factory=dict)
+    # Context
+    context_mode: str = "live"              # live (Open-Meteo/OSRM) | offline (deterministic, no network)
+    weather_override: str = ""              # "" | sunny | snow | rain  (labelled demo override)
+    pickup_assignment: str = "simulated"    # simulated | none
+    # Mocks / misc
     mock_latency: float = 1.0
+    mock_weather: str = "auto"
     timezone: str = "Europe/Berlin"
-    max_tool_steps: int = 6
+    max_tool_steps: int = 8
+    ack_after_ms: int = 1200  # speak a neutral acknowledgment if nothing was said yet (0 = off)
+    store_path: str = "data/journey.db"
+    language: str = "en"
+
+
+def _demo_driver(e) -> dict:
+    keys = {
+        "first_name": "DEMO_DRIVER_FIRST_NAME",
+        "last_name": "DEMO_DRIVER_LAST_NAME",
+        "email": "DEMO_DRIVER_EMAIL",
+        "phone_number": "DEMO_DRIVER_PHONE",
+        "date_of_birth": "DEMO_DRIVER_BIRTHDATE",
+        "street": "DEMO_DRIVER_STREET",
+        "city": "DEMO_DRIVER_CITY",
+        "zip_code": "DEMO_DRIVER_ZIP",
+        "country_code": "DEMO_DRIVER_COUNTRY",
+    }
+    return {k: e(v) for k, v in keys.items() if e(v)}
 
 
 def load_config() -> Config:
@@ -44,7 +73,17 @@ def load_config() -> Config:
         mcp_mode=e("MCP_MODE", "mock"),
         mcp_url=e("MCP_URL", ""),
         mcp_auth_token=e("MCP_AUTH_TOKEN", ""),
+        agent_toolset=e("AGENT_TOOLSET", "journey"),
+        confirm_mode=e("CONFIRM_MODE", "real_with_fallback"),
+        demo_driver=_demo_driver(e),
+        context_mode=e("CONTEXT_MODE", "live"),
+        weather_override=(e("WEATHER_OVERRIDE", "") or "").strip().lower(),
+        pickup_assignment=e("PICKUP_ASSIGNMENT", "simulated"),
         mock_latency=float(e("MOCK_LATENCY", "1.0")),
+        mock_weather=e("MOCK_WEATHER", "auto"),
         timezone=e("TIMEZONE", "Europe/Berlin"),
-        max_tool_steps=int(e("MAX_TOOL_STEPS", "6")),
+        max_tool_steps=int(e("MAX_TOOL_STEPS", "8")),
+        ack_after_ms=int(e("ACK_AFTER_MS", "1200")),
+        store_path=e("STORE_PATH", "data/journey.db"),
+        language=e("AGENT_LANGUAGE", "en"),
     )

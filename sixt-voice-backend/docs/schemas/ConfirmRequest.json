@@ -1,0 +1,46 @@
+{
+  "properties": {
+    "agreed_total": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Exact total shown to the user, e.g. '131.69 EUR'",
+      "title": "Agreed Total"
+    },
+    "consent_ids": {
+      "anyOf": [
+        {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Consent Ids"
+    },
+    "sms_opt_in": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Sms Opt In"
+    }
+  },
+  "title": "Confirm",
+  "type": "object"
+}

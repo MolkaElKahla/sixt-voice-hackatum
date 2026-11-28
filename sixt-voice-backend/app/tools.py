@@ -1,139 +1,180 @@
-"""LLM-facing tools.
+"""LLM-facing tools for the journey agent.
 
 Design rules:
-  * The draft is the source of truth. Tools read their parameters from it, so
-    the model can't "forget" or mis-copy slots into a search call.
-  * There is NO confirm tool. The LLM can go as far as create_draft_booking;
-    confirming is a UI action handled by VoiceSession.confirm().
+  * TripState is the source of truth. Search/context tools take NO slot
+    arguments: they read the trip, so the model can't mis-copy anything.
+  * Work starts before it is asked for: `update_trip` kicks off vehicle search
+    and context retrieval as shielded background tasks; the later tool calls
+    await the very same tasks (or get them instantly).
+  * Deterministic code decides prices, eligibility and ranking; the LLM explains.
+  * There is NO confirm/cancel tool. Confirmation is a client action
+    (VoiceSession.confirm) carrying the exact total the user saw.
 """
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
+import random
+from datetime import datetime
+from typing import Awaitable, Callable, Optional
 
+from . import pricing, recommender, vehicles
 from .context import ContextService
-from .models import BookingDraft
+from .journey import JourneyService
+from .models import SEARCH_AFFECTING, TripState
+from .sixt.base import BookingOptions, Location, Offer, Reservation, SixtError, Summary
 
 log = logging.getLogger("tools")
 
 TOOL_SCHEMAS = [
-    {
-        "type": "function",
-        "function": {
-            "name": "update_booking_draft",
-            "description": (
-                "Write what the user just told you into the booking draft. Call this FIRST whenever the user gives "
-                "any booking information, in the same turn, before replying. Only include fields that are new or "
-                "changed. Dates are ISO 8601 local time, e.g. 2026-12-04T10:00."),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "pickup_location": {"type": "string", "description": "Branch or city, e.g. 'Munich Airport'"},
-                    "dropoff_location": {"type": "string", "description": "Only if different from pickup"},
-                    "pickup_at": {"type": "string"},
-                    "dropoff_at": {"type": "string"},
-                    "vehicle_class": {"type": "string", "description": "Compact, SUV, Premium, Convertible, Electric, Van"},
-                    "transmission": {"type": "string", "enum": ["automatic", "manual"]},
-                    "driver_age": {"type": "integer"},
-                    "passengers": {"type": "integer"},
-                    "add_extras": {"type": "array", "items": {"type": "string"},
-                                   "description": "snow_chains, roof_box, extra_driver, child_seat, navigation, full_coverage"},
-                    "remove_extras": {"type": "array", "items": {"type": "string"}},
-                    "trip": {
-                        "type": "object",
-                        "description": "Trip vibe inferred from the conversation",
-                        "properties": {
-                            "purpose": {"type": "string"}, "vibe": {"type": "string"},
-                            "party": {"type": "string"}, "luggage": {"type": "string"},
-                            "notes": {"type": "array", "items": {"type": "string"}},
-                        },
-                    },
-                },
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "get_trip_context",
-            "description": ("Weather and road conditions for the trip. Defaults to the draft's destination and pickup "
-                            "date, so usually call with no arguments. Use it before recommending a car."),
-            "parameters": {"type": "object", "properties": {
-                "destination": {"type": "string"}, "date": {"type": "string", "description": "YYYY-MM-DD"},
-                "origin": {"type": "string"}}},
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "search_vehicles",
-            "description": ("Search available cars. Takes NO parameters: it uses the booking draft. Requires pickup "
-                            "location, pickup time and return time in the draft."),
-            "parameters": {"type": "object", "properties": {}},
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "get_quote",
-            "description": "Price one offer from the last search, with the extras you decided on.",
-            "parameters": {"type": "object", "properties": {
-                "offer_id": {"type": "string"},
-                "extras": {"type": "array", "items": {"type": "string"}}}, "required": ["offer_id"]},
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "create_draft_booking",
-            "description": ("Create the draft booking from the current quote. After this, tell the user to review it "
-                            "and tap Confirm. You cannot confirm or pay."),
-            "parameters": {"type": "object", "properties": {}},
-        },
-    },
+    {"type": "function", "function": {
+        "name": "update_trip",
+        "description": (
+            "Record everything the customer just told you (or that you can safely infer) into the trip. Call it "
+            "FIRST, in the same step as any lookups, whenever the customer gives trip information. Only include "
+            "new or changed fields. Dates are ISO 8601 local time like 2026-12-04T17:00. This also starts the "
+            "vehicle search and the weather/route checks in the background."),
+        "parameters": {"type": "object", "properties": {
+            "destination": {"type": "string", "description": "Where they are driving to (city or country). Not the return branch."},
+            "pickup_location": {"type": "string", "description": "SIXT branch, airport or city, e.g. 'Munich Airport'"},
+            "dropoff_location": {"type": "string", "description": "Only if the car is returned somewhere else"},
+            "pickup_at": {"type": "string"}, "dropoff_at": {"type": "string"},
+            "vehicle_class": {"type": "string", "description": "Only if they asked for one: SUV, Wagon, Sedan, Convertible, Van, Electric, Premium"},
+            "transmission": {"type": "string", "enum": ["automatic", "manual"]},
+            "driver_age": {"type": "integer"},
+            "flight_number": {"type": "string", "description": "If they arrive by plane, e.g. 'LH 1839'"},
+            "travellers": {"type": "object", "properties": {
+                "adults": {"type": "integer", "description": "Including the customer"},
+                "children": {"type": "integer"}, "child_ages": {"type": "array", "items": {"type": "integer"}},
+                "pets": {"type": "array", "items": {"type": "string"}, "description": "e.g. ['dog']"}}},
+            "preferences": {"type": "object", "properties": {
+                "brands": {"type": "array", "items": {"type": "string"}, "description": "Hard filter, e.g. ['BMW'] for 'I only drive BMW'"},
+                "comfort": {"type": "string", "description": "comfortable | sporty | economical | luxury | spacious"},
+                "budget_total": {"type": "number", "description": "Max EUR for the whole rental, if stated"},
+                "ev": {"type": "boolean"}}},
+            "add_extras": {"type": "array", "items": {"type": "string"}, "description": "Extras they explicitly asked for (additional_driver, child_seat, cross_border, ski_rack...)"},
+            "remove_extras": {"type": "array", "items": {"type": "string"}},
+            "accept_recommendations": {"type": "array", "items": {"type": "string"}, "description": "Recommendation ids the customer said yes to"},
+            "reject_recommendations": {"type": "array", "items": {"type": "string"}, "description": "Recommendation ids the customer declined. Never bring them up again."},
+            "trip": {"type": "object", "description": "Soft context inferred from how they talk", "properties": {
+                "purpose": {"type": "string"}, "vibe": {"type": "string"}, "party": {"type": "string"},
+                "luggage": {"type": "string"}, "notes": {"type": "array", "items": {"type": "string"}}}},
+        }}}},
+    {"type": "function", "function": {
+        "name": "search_vehicles",
+        "description": ("Real SIXT availability and prices for the trip, filtered and ranked for this customer "
+                        "(brand, party size, luggage, pets, comfort, budget) with reasons. No parameters: it reads "
+                        "the trip. Needs pickup place, pickup time and return time."),
+        "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {
+        "name": "get_trip_context",
+        "description": ("Weather (pickup, destination, along the route), the driving route (distance, duration, "
+                        "countries, elevation), road rules (vignettes, winter equipment, ZTL), traffic, flight and "
+                        "calendar fit. No parameters: it reads the trip. Each fact has a source."),
+        "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {
+        "name": "get_recommendations",
+        "description": ("Evidence-based suggestions for this trip (winter equipment, unlimited km, cross-border, "
+                        "additional driver, convertible upgrade if sunny, cheaper return time, protection). Each has "
+                        "the reason, the evidence and the exact cost difference. Only ever suggest items from here."),
+        "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {
+        "name": "select_vehicle",
+        "description": ("Reserve the offer the customer chose as a SIXT booking draft (nothing is booked yet) and get "
+                        "its real mileage plans, protection packages and extras with prices. Optionally pass the "
+                        "configuration they already agreed to, to go straight to the final summary."),
+        "parameters": {"type": "object", "properties": {
+            "offer_id": {"type": "string", "description": "offer_id from search_vehicles or a recommendation"},
+            "mileage": {"type": "string", "description": "'unlimited', 'included', or a plan code"},
+            "protection": {"type": "string", "description": "'none', 'basic', 'smart', 'all inclusive', or a package code"},
+            "addons": {"type": "array", "items": {"type": "string"}, "description": "Agreed extras by name or code, e.g. ['additional_driver','cross_border']"},
+        }, "required": ["offer_id"]}}},
+    {"type": "function", "function": {
+        "name": "configure_booking",
+        "description": ("Apply the customer's choices to the booking draft and fetch the FINAL SIXT summary: exact "
+                        "total, price lines and terms. Call with no arguments to just get the summary. Only add paid "
+                        "items the customer agreed to. After this, the customer confirms in the app; you cannot."),
+        "parameters": {"type": "object", "properties": {
+            "mileage": {"type": "string"}, "protection": {"type": "string"},
+            "addons": {"type": "array", "items": {"type": "string"}},
+            "remove_addons": {"type": "array", "items": {"type": "string"}},
+            "user_requested": {"type": "boolean", "description": "true if the customer explicitly asked for an item they had declined before"},
+        }}}},
+    {"type": "function", "function": {
+        "name": "get_journey_info",
+        "description": ("After booking: pre-pickup checklist (online check-in, documents), pickup guidance (station, "
+                        "parking spot and keys when known), return plan and emergency contacts."),
+        "parameters": {"type": "object", "properties": {}}}},
 ]
 
 LLM_TOOL_NAMES = {t["function"]["name"] for t in TOOL_SCHEMAS}
-PARALLEL_SAFE = {"search_vehicles", "get_trip_context"}
-SLOW_TOOLS = {"search_vehicles", "get_quote", "create_draft_booking", "get_trip_context"}
+PARALLEL_SAFE = {"search_vehicles", "get_trip_context", "get_recommendations", "get_journey_info"}
+SLOW_TOOLS = {"search_vehicles", "get_trip_context", "get_recommendations", "select_vehicle", "configure_booking"}
+# Order of execution inside one LLM step: writes first, then parallel reads, then booking steps.
+TOOL_PHASE = {"update_trip": 0, "search_vehicles": 1, "get_trip_context": 1, "get_recommendations": 1,
+              "get_journey_info": 1, "select_vehicle": 2, "configure_booking": 3}
+
+ADDON_ALIASES = {
+    "additional_driver": ["additional driver"], "extra_driver": ["additional driver"],
+    "second_driver": ["additional driver"], "cross_border": ["cross-border", "cross border"],
+    "child_seat": ["child seat", "baby seat", "booster"], "baby_seat": ["baby seat", "child seat"],
+    "ski_rack": ["ski rack"], "roadside": ["roadside"], "tire_glass": ["tire", "windshield"],
+    "refuel": ["refuel"], "refueling": ["refuel"], "snow_chains": ["snow chain", "chains"],
+    "winter_tires": ["winter"], "navigation": ["navigation", "gps"],
+}
 
 
 class ToolRuntime:
-    def __init__(self, draft: BookingDraft, mcp, context: ContextService, profile: dict,
-                 remote_mcp: bool | None = None):
-        self.draft, self.mcp, self.context, self.profile = draft, mcp, context, profile
-        self._offer_ids: set[str] = set()
-        self._remote_tools: dict[str, dict] | None = None
-        self._uses_remote_mcp = remote_mcp if remote_mcp is not None else callable(getattr(mcp, "list_tools", None))
+    def __init__(self, trip: TripState, backend, context: ContextService, profile: dict, cfg=None,
+                 client_context: Callable[[], dict] | None = None,
+                 audit: Callable[[str, dict, dict], Awaitable[None] | None] | None = None):
+        self.trip, self.backend, self.context, self.profile, self.cfg = trip, backend, context, profile, cfg
+        self.client_context = client_context or (lambda: {})
+        self._audit = audit
+        self.journey = JourneyService(cfg.pickup_assignment if cfg else "simulated")
+        self.ui_events: list[dict] = []
+        self._offers: dict[str, Offer] = {}
+        self._offer_ids: set[str] = set()  # legacy name used by reset()
+        self._locations: dict[str, Location] = {}
+        self._bg: dict[str, asyncio.Task] = {}
+        self.station: Optional[Location] = None
+        self.return_station: Optional[Location] = None
+        self.ranked: Optional[dict] = None
+        self.last_context: Optional[dict] = None
+        self.last_recs: list[dict] = []
+        self.rec_actions: dict[str, dict] = {}  # every recommendation ever shown -> its action (consent gate)
+        self.options: Optional[BookingOptions] = None
+        self.summary: Optional[Summary] = None
+        self._raw_tools: Optional[dict] = None
 
+    # ------------------------------------------------------------------ plumbing
     @property
     def uses_remote_mcp(self) -> bool:
-        return self._uses_remote_mcp
+        return bool(self.cfg and self.cfg.agent_toolset == "raw_mcp")
+
+    @property
+    def language(self) -> str:
+        loc = (self.client_context() or {}).get("locale") or (self.cfg.language if self.cfg else "en")
+        return str(loc).replace("_", "-").split("-")[0] or "en"
 
     async def llm_schemas(self) -> list[dict]:
         if not self.uses_remote_mcp:
             return TOOL_SCHEMAS
-        if self._remote_tools is None:
-            self._remote_tools = {tool["name"]: tool for tool in await self.mcp.list_tools()}
-        return [
-            {"type": "function", "function": {
-                "name": name,
-                "description": tool.get("description") or "",
-                "parameters": tool.get("schema") or {"type": "object", "properties": {}},
-            }}
-            for name, tool in self._remote_tools.items()
-        ]
+        mcp = getattr(self.backend, "mcp", None)
+        if self._raw_tools is None:
+            self._raw_tools = {t["name"]: t for t in await mcp.list_tools()}
+        return [{"type": "function", "function": {"name": n, "description": t.get("description") or "",
+                                                  "parameters": t.get("schema") or {"type": "object", "properties": {}}}}
+                for n, t in self._raw_tools.items()]
 
     async def call(self, name: str, args: dict) -> dict:
         if self.uses_remote_mcp:
-            if self._remote_tools is None:
+            if self._raw_tools is None:
                 await self.llm_schemas()
-            if name not in self._remote_tools:
+            if name not in self._raw_tools:
                 return {"error": f"unknown MCP tool '{name}'"}
-            try:
-                return await self.mcp.call_tool(name, args or {})
-            except Exception as e:  # noqa: BLE001
-                log.exception("MCP tool %s failed", name)
-                return {"error": f"{type(e).__name__}: {e}"}
+            return await self.backend.mcp.call_tool(name, args or {})
         if name not in LLM_TOOL_NAMES:
             return {"error": f"unknown tool '{name}'"}
         handler = getattr(self, f"_t_{name}")
@@ -141,63 +182,433 @@ class ToolRuntime:
             return await handler(**(args or {}))
         except TypeError as e:
             return {"error": f"bad arguments: {e}"}
+        except SixtError as e:
+            return {"error": str(e)}
         except Exception as e:  # noqa: BLE001
             log.exception("tool %s failed", name)
             return {"error": f"{type(e).__name__}: {e}"}
 
-    # ------------------------------------------------------------------
-    async def _t_update_booking_draft(self, **fields):
-        res = self.draft.apply(fields)
-        return {**res, "missing": self.draft.missing(), "draft": self.draft.prompt_view()}
+    async def audit(self, action: str, args: dict, result: dict) -> None:
+        if self._audit:
+            r = self._audit(action, args, result)
+            if asyncio.iscoroutine(r):
+                await r
 
-    async def _t_get_trip_context(self, destination=None, date=None, origin=None, **_):
-        d = self.draft
-        destination = destination or d.dropoff_location or d.pickup_location
-        date = date or (d.pickup_at or "")[:10]
-        if not destination or not date:
-            return {"error": "need a destination and a date; update the draft first"}
-        origin = origin or (d.pickup_location if destination != d.pickup_location else None)
-        return await self.context.trip_context(destination, date, origin=origin, depart_at=d.pickup_at)
+    def _remember(self, recs: list[dict]) -> list[dict]:
+        self.last_recs = recs
+        for r in recs:
+            self.rec_actions[r["id"]] = r.get("action") or {}
+        return recs
 
-    async def _t_search_vehicles(self, **_):
-        d = self.draft
-        if d.missing():
-            return {"error": f"cannot search yet, missing: {d.missing()}"}
-        res = await self.mcp.call_tool("search_vehicles", {
-            "pickup_location": d.pickup_location,
-            "dropoff_location": d.dropoff_location,
-            "pickup_at": d.pickup_at,
-            "dropoff_at": d.dropoff_at,
-            "vehicle_class": d.vehicle_class,
-            "preferred_class": self.profile.get("preferred_class"),
-            "transmission": d.transmission or self.profile.get("transmission"),
-            "driver_age": d.driver_age or self.profile.get("driver_age"),
-        })
-        for o in res.get("offers", []):
-            self._offer_ids.add(o["offer_id"])
+    def _ui(self, ev: dict) -> None:
+        self.ui_events.append(ev)
+
+    def drain_ui(self) -> list[dict]:
+        out, self.ui_events = self.ui_events, []
+        return out
+
+    def _memo(self, key: str, factory) -> asyncio.Future:
+        t = self._bg.get(key)
+        if t is None or (t.done() and (t.cancelled() or t.exception() is not None)):
+            t = asyncio.ensure_future(factory())
+            self._bg[key] = t
+        return asyncio.shield(t)
+
+    def reset(self) -> None:
+        for t in self._bg.values():
+            if not t.done():
+                t.cancel()
+        self._bg.clear()
+        self._offers.clear()
+        self._offer_ids.clear()
+        self.ranked = self.last_context = self.options = self.summary = None
+        self.last_recs = []
+        self.rec_actions = {}
+        self.station = self.return_station = None
+
+    # ------------------------------------------------------------------ background work
+    def _search_key(self) -> str:
+        t = self.trip
+        return json.dumps(["search", t.pickup_location, t.dropoff_location, t.pickup_at, t.dropoff_at,
+                           t.vehicle_class, t.transmission, sorted(b.lower() for b in t.preferences.brands),
+                           t.party_size(), t.preferences.ev])
+
+    def _context_key(self) -> str:
+        t = self.trip
+        cc = self.client_context() or {}
+        return json.dumps(["ctx", t.pickup_location or cc.get("city"), t.destination, t.pickup_at, t.dropoff_at,
+                           t.flight_number, bool(t.travellers.pets), len(cc.get("calendar_events") or []),
+                           self.context.flights.delays.get((t.flight_number or "").replace(" ", "").upper())])
+
+    async def _resolve(self, query: str, purpose: int) -> Location:
+        key = f"{query.lower()}|{purpose}"
+        if key in self._locations:
+            return self._locations[key]
+        sugg = await self.backend.suggest_locations(query, self.language)
+        if not sugg:
+            raise SixtError(f"I couldn't find a SIXT branch for '{query}'")
+        want_airport = "airport" in query.lower() or "flughafen" in query.lower()
+        sugg.sort(key=lambda l: (not l.is_branch, want_airport and l.type != "airport"))
+        loc = await self.backend.select_location(sugg[0], purpose, self.language)
+        self._locations[key] = loc
+        return loc
+
+    async def _do_search(self) -> dict:
+        t = self.trip
+        station = await self._resolve(t.pickup_location, 1)
+        ret = station
+        if t.dropoff_location and t.dropoff_location.lower() != t.pickup_location.lower():
+            ret = await self._resolve(t.dropoff_location, 2)
+        offers = await self.backend.search_offers(
+            station, ret, t.pickup_at, t.dropoff_at, buckets=vehicles.search_buckets(t),
+            brands=t.preferences.brands or None, transmission=t.transmission,
+            min_seats=t.party_size(), language=self.language)
+        snow = False
+        ctx_task = self._bg.get(self._context_key())
+        if ctx_task and ctx_task.done() and not ctx_task.cancelled() and ctx_task.exception() is None:
+            snow = bool(((ctx_task.result() or {}).get("route") or {}).get("snow_on_route"))
+        ranked = vehicles.rank(offers, t, snow=snow)
+        return {"offers": offers, "ranked": ranked, "station": station, "return_station": ret,
+                "days": pricing.rental_days(t.pickup_at, t.dropoff_at)}
+
+    def ensure_search(self) -> Optional[asyncio.Future]:
+        if self.trip.missing():
+            return None
+        return self._memo(self._search_key(), self._do_search)
+
+    def ensure_context(self) -> Optional[asyncio.Future]:
+        t = self.trip
+        if not (t.pickup_location or t.destination or (self.client_context() or {}).get("city")):
+            return None
+        return self._memo(self._context_key(), lambda: self.context.trip_context(
+            t, self.client_context(), pickup_hint=self.station))
+
+    def prefetch(self) -> list[str]:
+        started = []
+        if self.ensure_search() is not None:
+            started.append("vehicle search")
+        if self.ensure_context() is not None:
+            started.append("weather and route")
+        return started
+
+    async def _context_now(self) -> Optional[dict]:
+        fut = self.ensure_context()
+        if fut is None:
+            return None
+        ctx = await fut
+        self.last_context = ctx
+        return ctx
+
+    # ------------------------------------------------------------------ tools
+    async def _t_update_trip(self, **fields):
+        res = self.trip.apply(fields)
+        if res["invalidated"]:
+            self.options, self.summary = None, None
+        started = self.prefetch()
+        out = {**res, "missing": self.trip.missing(), "working_on": started, "trip": self.trip.draft_view()}
+        if set(res["changed"]) & SEARCH_AFFECTING and self.ranked:
+            out["note"] = "search criteria changed; results will refresh"
+        return out
+
+    async def _sync_search(self) -> Optional[dict]:
+        """Await the (usually already running) search and adopt its results; UI event only when new."""
+        key = self._search_key()
+        fut = self.ensure_search()
+        if fut is None:
+            return None
+        res = await fut
+        self.station, self.return_station = res["station"], res["return_station"]
+        for o in res["offers"]:
+            self._offers[o.offer_id] = o
+            self._offer_ids.add(o.offer_id)
+        self.ranked = res["ranked"]
+        if key != getattr(self, "_shown_search", None):
+            self._shown_search = key
+            shown = res["ranked"]["primary"] + res["ranked"]["convertibles"]
+            self._ui({"type": "offers", "station": self.station.model_dump(), "rental_days": res["days"],
+                      "offers": [self._offers[o["offer_id"]].model_dump() | {"reasons": o.get("reasons", [])}
+                                 for o in shown if o["offer_id"] in self._offers],
+                      "notes": res["ranked"]["notes"], "source": self.backend.source})
         return res
 
-    async def _t_get_quote(self, offer_id, extras=None, **_):
-        if offer_id not in self._offer_ids:
-            return {"error": "offer_id not from the latest search; call search_vehicles first"}
-        extras = extras if extras is not None else list(self.draft.extras)
-        q = await self.mcp.call_tool("get_quote", {"offer_id": offer_id, "extras": extras})
-        if "error" in q:
-            return q
-        self.draft.selected_offer_id = offer_id
-        self.draft.quote = q
-        self.draft.extras = list(extras)
-        self.draft.status = "quoted"
-        return {k: q[k] for k in ("quote_id", "total", "currency", "lines", "free_cancellation", "offer_summary")}
+    async def _t_search_vehicles(self, **_):
+        res = await self._sync_search()
+        if res is None:
+            return {"error": f"cannot search yet, missing: {self.trip.missing()}"}
+        ranked = res["ranked"]
+        return {"pickup_station": {"title": self.station.title, "address": self.station.address,
+                                   "opening_hours": self.station.opening_hours},
+                "rental_days": res["days"], "offers": ranked["primary"],
+                "convertible_alternatives": ranked["convertibles"], "notes": ranked["notes"],
+                "brand_matches": ranked["brand_matches"], "considered": ranked["considered"],
+                "source": self.backend.source}
 
-    async def _t_create_draft_booking(self, **_):
-        d = self.draft
-        if d.status not in ("quoted", "awaiting_confirmation") or not d.quote:
-            return {"error": "no quote yet; call get_quote first"}
-        res = await self.mcp.call_tool("create_draft_booking", {
-            "quote_id": d.quote["quote_id"], "driver_age": d.driver_age or self.profile.get("driver_age")})
-        if "error" in res:
-            return res
-        d.draft_booking_id = res["draft_booking_id"]
-        d.status = "awaiting_confirmation"
-        return {**res, "next": "Tell the user to review the booking and tap Confirm. You cannot confirm it."}
+    async def _t_get_trip_context(self, **_):
+        ctx = await self._context_now()
+        if ctx is None:
+            return {"error": "need at least a pickup place or destination first"}
+        self._ui({"type": "context", "context": ctx})
+        return _compact_context(ctx)
+
+    async def _t_get_recommendations(self, **_):
+        jobs = [f for f in (self.ensure_search(), self.ensure_context()) if f is not None]
+        if not jobs:
+            return {"error": "not enough trip information yet"}
+        try:
+            await self._sync_search()
+        except SixtError as e:  # still give context-based advice (winter rules, route) without offers
+            log.info("recommendations without offers: %s", e)
+        ctx = await self._context_now()
+        recs = self._remember(recommender.recommend(self.trip, self.ranked, ctx, self.options,
+                                                    self.trip.selected_offer))
+        self._ui({"type": "recommendations", "recommendations": recs})
+        return {"recommendations": recommender.compact(recs),
+                "rule": "Mention at most two, the most relevant first, each with its cost. Never re-raise declined ones."}
+
+    async def _t_select_vehicle(self, offer_id, mileage=None, protection=None, addons=None, **_):
+        offer = self._offers.get(offer_id)
+        if offer is None:
+            return {"error": "offer_id is not from the latest search; call search_vehicles first"}
+        if self.trip.status == "confirmed":
+            return {"error": "booking already confirmed"}
+        t = self.trip
+        if not (t.draft_booking_id and t.selected_offer_id == offer_id and self.options):
+            self.options = await self.backend.create_booking(offer, self.language)
+            t.selected_offer_id = offer_id
+            t.selected_offer = offer.compact()
+            t.draft_booking_id = self.options.booking_id
+            t.booking_options = self.options.model_dump()
+            t.booking_config = {}
+            t.summary, self.summary = None, None
+            t.quote = {"total": self.options.total or offer.total, "currency": offer.currency,
+                       "offer_summary": f"{offer.title} ({offer.transmission}), {self.options.days} days"}
+            t.status = "quoted"
+            t.refresh_stage()
+            await self.audit("select_vehicle", {"offer_id": offer_id}, {"booking_id": self.options.booking_id,
+                                                                       "total": t.quote["total"]})
+        if mileage or protection or addons:
+            return await self._t_configure_booking(mileage=mileage, protection=protection, addons=addons)
+        ctx = self.last_context or await self._context_now()
+        recs = self._remember(recommender.recommend(t, self.ranked, ctx, self.options, t.selected_offer))
+        self._ui({"type": "booking_options", "options": self.options.model_dump()})
+        self._ui({"type": "recommendations", "recommendations": recs})
+        o = self.options
+        return {"booking_id": o.booking_id, "vehicle": t.selected_offer, "total_so_far": o.total,
+                "currency": o.currency, "rental_days": o.days,
+                "mileage_plans": [m.compact() for m in o.mileage],
+                "protection_packages": [p.compact() for p in o.protection],
+                "extras": [a.compact() for a in o.addons],
+                "recommendations": recommender.compact(recs),
+                "next": ("Tell the customer the car is held, mention the one or two recommendations that matter, "
+                         "then call configure_booking with what they agree to (or no arguments for none).")}
+
+    # -- configuration helpers
+    def _pick_mileage(self, v: str):
+        v = v.lower().strip()
+        if v in ("unlimited", "unlimited km", "unlimited kilometers"):
+            return next((m for m in self.options.mileage if m.unlimited), None)
+        if v in ("included", "limited", "standard", "default"):
+            return next((m for m in self.options.mileage if not m.unlimited), None)
+        return self.options.find("mileage", v)
+
+    def _pick_protection(self, v: str):
+        v = v.lower().strip()
+        if v in ("none", "no", "no protection", "no extra protection"):
+            return next((p for p in self.options.protection if (p.amount or 0) == 0), None)
+        v = {"all inclusive": "all inclusive", "full": "all inclusive", "premium": "all inclusive"}.get(v, v)
+        return self.options.find("protection", v)
+
+    def _pick_addon(self, v: str):
+        key = v.lower().strip().replace(" ", "_").replace("-", "_")
+        hit = self.options.find("addon", v)
+        if hit:
+            return hit
+        for alias in ADDON_ALIASES.get(key, [key.replace("_", " ")]):
+            hit = self.options.find("addon", alias)
+            if hit:
+                return hit
+        return None
+
+    async def _t_configure_booking(self, mileage=None, protection=None, addons=None, remove_addons=None,
+                                   user_requested=None, **_):
+        t = self.trip
+        if not t.draft_booking_id or not self.options:
+            return {"error": "no vehicle selected yet; call select_vehicle first"}
+        if t.status == "confirmed":
+            return {"error": "booking already confirmed"}
+        rejected_codes = {a.get("code"): rid for rid, a in self.rec_actions.items()
+                          if rid in t.rejected_recommendations and a.get("code")}
+        cfg = dict(t.booking_config)
+        mp = pc = None
+        errors = []
+        if mileage:
+            m = self._pick_mileage(mileage)
+            if not m:
+                errors.append(f"unknown mileage '{mileage}'; options: {[x.name for x in self.options.mileage]}")
+            else:
+                mp = m.code
+                cfg["mileage"] = m.name
+        if protection:
+            p = self._pick_protection(protection)
+            if not p:
+                errors.append(f"unknown protection '{protection}'; options: {[x.name for x in self.options.protection]}")
+            else:
+                pc = p.code
+                cfg["protection"] = p.name
+        add: dict[str, int] = {}
+        chosen = dict(cfg.get("addons") or {})
+        for a in addons or []:
+            name, qty = (a.get("code") or a.get("name"), int(a.get("quantity", 1))) if isinstance(a, dict) else (a, 1)
+            opt = self._pick_addon(str(name))
+            if not opt:
+                errors.append(f"'{name}' is not offered for this booking; extras: {[x.name for x in self.options.addons]}")
+                continue
+            if opt.code in rejected_codes and not user_requested:
+                errors.append(f"the customer declined '{opt.name}' earlier; only add it if they ask again "
+                              "(then pass user_requested=true)")
+                continue
+            add[opt.code] = min(qty, opt.max_quantity)
+            chosen[opt.name] = add[opt.code]
+        for a in remove_addons or []:
+            opt = self._pick_addon(str(a))
+            if opt:
+                add[opt.code] = 0
+                chosen.pop(opt.name, None)
+        if errors and not (mp or pc or add):
+            return {"error": "; ".join(errors)}
+        if mp or pc or add:
+            await self.backend.configure(t.draft_booking_id, mileage_plan=mp, protection=pc, addons=add or None,
+                                         language=self.language)
+        cfg["addons"] = chosen
+        t.booking_config = cfg
+
+        driver = self._driver()
+        if self.options.missing_driver_fields and driver:
+            try:
+                await self.backend.set_driver(t.draft_booking_id, driver, self.language)
+            except SixtError as e:
+                log.info("driver details rejected: %s", e)
+        self.summary = await self.backend.get_summary(t.draft_booking_id, self.language)
+        s = self.summary
+        t.summary = s.model_dump()
+        t.quote = {**(t.quote or {}), "total": s.total, "currency": s.currency}
+        t.status = "awaiting_confirmation"
+        t.refresh_stage()
+        check = self._price_check(s)
+        await self.audit("configure_booking", {"mileage": mp, "protection": pc, "addons": add},
+                         {"total": s.total_display})
+        self._ui({"type": "booking_summary", "summary": s.model_dump(), "requires_approval": True,
+                  "default_consent_ids": s.default_consents(), "price_check": check,
+                  "simulated": s.source == "mock"})
+        return {"total": s.total_display, "vehicle": s.vehicle_title, "mileage": s.mileage,
+                "protection": s.protection or "none", "extras": s.add_ons,
+                "price_lines": [f"{line['label']}: {line['amount']}" for line in s.lines][:8],
+                "payment": s.payment_plan, "terms": [{"text": x.text[:160], "required": x.required,
+                                                      "type": x.type} for x in s.terms],
+                "missing_driver_fields": s.missing_driver_fields, "price_check": check,
+                "warnings": errors or None,
+                "next": ("Say the total once, name what's included, and ask them to confirm in the app "
+                         "(tap Confirm). You cannot confirm it yourself and must not say it is booked.")}
+
+    def _price_check(self, s: Summary) -> dict:
+        """Recompute the total from SIXT's own line prices and compare with SIXT's total."""
+        if not self.options:
+            return {}
+        offer_total = self.options.total or 0
+        items = []
+        cfg = self.trip.booking_config
+        if cfg.get("mileage"):
+            m = self.options.find("mileage", cfg["mileage"])
+            if m and m.cost_for_rental:
+                items.append({"label": m.name, "cost": m.cost_for_rental})
+        if cfg.get("protection"):
+            p = self.options.find("protection", cfg["protection"])
+            if p:
+                items.append({"label": p.name, "cost": p.cost_for_rental})
+        for name, qty in (cfg.get("addons") or {}).items():
+            a = self.options.find("addon", name)
+            if a:
+                items.append({"label": name, "cost": pricing.option_cost(a.amount, a.unit, self.options.days or 1, qty)})
+        b = pricing.breakdown(offer_total, items)
+        return {**b, "sixt_total": s.total, "matches": abs(b["estimated_total"] - s.total) < 0.05,
+                "note": "SIXT's summary total is authoritative"}
+
+    def _driver(self) -> dict:
+        d = dict(self.profile.get("driver") or {})
+        if self.cfg and self.cfg.demo_driver:
+            d = {**d, **self.cfg.demo_driver}
+        return d
+
+    async def _t_get_journey_info(self, **_):
+        ctx = self.last_context or await self._context_now()
+        info = self.journey.info(self.trip, ctx, self.station.model_dump() if self.station else None)
+        self._ui({"type": "journey", "journey": info})
+        return info
+
+    # ------------------------------------------------------------------ confirmation (client action only)
+    async def confirm(self, agreed_total: Optional[str] = None, consent_ids: Optional[list[str]] = None,
+                      sms_opt_in: Optional[bool] = None) -> dict:
+        t, s = self.trip, self.summary
+        if t.status != "awaiting_confirmation" or not t.draft_booking_id or s is None:
+            return {"error": "nothing to confirm yet"}
+        agreed = agreed_total or s.total_display
+        agreed_amount = pricing.parse_amount(agreed)[0]
+        if agreed_amount is None or abs(agreed_amount - s.total) > 0.005:
+            return {"error": f"the total changed to {s.total_display}; please review it again"}
+        consents = consent_ids if consent_ids is not None else s.default_consents(sms_opt_in)
+        mode = self.cfg.confirm_mode if self.cfg else "real_with_fallback"
+        reservation: Optional[Reservation] = None
+        failure = None
+        if mode != "simulated":
+            try:
+                reservation = await self.backend.confirm(t.draft_booking_id, s.total_display, consents, self.language)
+            except SixtError as e:
+                failure = str(e)
+                driver = self._driver()
+                if driver and ("driver" in failure.lower() or s.missing_driver_fields):
+                    try:
+                        await self.backend.set_driver(t.draft_booking_id, driver, self.language)
+                        reservation = await self.backend.confirm(t.draft_booking_id, s.total_display, consents,
+                                                                 self.language)
+                        failure = None
+                    except SixtError as e2:
+                        failure = str(e2)
+            if failure and mode == "real":
+                await self.audit("confirm_failed", {"booking_id": t.draft_booking_id}, {"error": failure})
+                return {"error": failure}
+        if reservation is None:
+            reservation = Reservation(reservation_id=f"SIM-{random.randint(100000, 999999)}", simulated=True,
+                                      source="simulated", message=failure or "simulated by configuration")
+        t.status = "confirmed"
+        t.confirmation_number = reservation.reservation_id
+        t.reservation = reservation.model_dump() | {"total": s.total_display, "confirmed_at": datetime.now().isoformat(timespec="seconds"),
+                                                    "consent_ids": consents}
+        t.refresh_stage()
+        await self.audit("confirm", {"booking_id": t.draft_booking_id, "agreed_total": s.total_display,
+                                     "consent_ids": consents}, t.reservation)
+        return {"confirmation_number": reservation.reservation_id, "simulated": reservation.simulated,
+                "total": s.total_display, "note": reservation.message}
+
+
+def _compact_context(ctx: dict) -> dict:
+    """What the LLM needs to speak; the full payload goes to the UI."""
+    out: dict = {"hints": ctx.get("hints", []), "sources": ctx.get("sources", {})}
+    for k in ("pickup", "destination"):
+        if ctx.get(k):
+            w = ctx[k].get("weather") or {}
+            out[k] = {"place": ctx[k]["place"],
+                      "weather": [{"date": d["date"], "condition": d["condition"], "max_c": d.get("temp_max_c")}
+                                  for d in w.get("days", [])] or w.get("reason")}
+            if ctx[k].get("assumed"):
+                out[k]["assumed"] = True
+    if ctx.get("route"):
+        r = ctx["route"]
+        out["route"] = {k: r.get(k) for k in ("from", "to", "distance_km", "duration_h", "countries",
+                                              "max_elevation_m", "snow_on_route", "source")}
+    if ctx.get("rules"):
+        out["road_rules"] = [f"{r['title']}: {r['detail']}" + (" (verify in SIXT terms)" if r.get("verify_in_terms") else "")
+                             for r in ctx["rules"]]
+    for k in ("traffic", "return_plan", "flight", "calendar"):
+        if ctx.get(k):
+            out[k] = ctx[k]
+    return out

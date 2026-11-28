@@ -1,0 +1,236 @@
+{
+  "$defs": {
+    "Term": {
+      "properties": {
+        "consent_id": {
+          "title": "Consent Id",
+          "type": "string"
+        },
+        "text": {
+          "default": "",
+          "title": "Text",
+          "type": "string"
+        },
+        "type": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Type"
+        },
+        "required": {
+          "default": false,
+          "title": "Required",
+          "type": "boolean"
+        },
+        "confirmation": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Confirmation"
+        }
+      },
+      "required": [
+        "consent_id"
+      ],
+      "title": "Term",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "booking_id": {
+      "title": "Booking Id",
+      "type": "string"
+    },
+    "vehicle_title": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Vehicle Title"
+    },
+    "pickup_location": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Pickup Location"
+    },
+    "return_location": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Return Location"
+    },
+    "pickup_at": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Pickup At"
+    },
+    "return_at": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Return At"
+    },
+    "mileage": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Mileage"
+    },
+    "protection": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Protection"
+    },
+    "add_ons": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Add Ons",
+      "type": "array"
+    },
+    "total": {
+      "title": "Total",
+      "type": "number"
+    },
+    "total_display": {
+      "title": "Total Display",
+      "type": "string"
+    },
+    "currency": {
+      "default": "EUR",
+      "title": "Currency",
+      "type": "string"
+    },
+    "lines": {
+      "items": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "title": "Lines",
+      "type": "array"
+    },
+    "terms": {
+      "items": {
+        "$ref": "#/$defs/Term"
+      },
+      "title": "Terms",
+      "type": "array"
+    },
+    "missing_driver_fields": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Missing Driver Fields",
+      "type": "array"
+    },
+    "payment_plan": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Payment Plan"
+    },
+    "payment_required_at_booking": {
+      "default": false,
+      "title": "Payment Required At Booking",
+      "type": "boolean"
+    },
+    "payment_method_on_profile": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Payment Method On Profile"
+    },
+    "expires_at": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Expires At"
+    },
+    "source": {
+      "default": "mock",
+      "title": "Source",
+      "type": "string"
+    }
+  },
+  "required": [
+    "booking_id",
+    "total",
+    "total_display"
+  ],
+  "title": "Summary",
+  "type": "object"
+}

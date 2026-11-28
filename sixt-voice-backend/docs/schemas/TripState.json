@@ -1,0 +1,445 @@
+{
+  "$defs": {
+    "Preferences": {
+      "properties": {
+        "brands": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Brands",
+          "type": "array"
+        },
+        "comfort": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Comfort"
+        },
+        "budget_total": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Budget Total"
+        },
+        "ev": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ev"
+        }
+      },
+      "title": "Preferences",
+      "type": "object"
+    },
+    "Travellers": {
+      "properties": {
+        "adults": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Adults"
+        },
+        "children": {
+          "default": 0,
+          "title": "Children",
+          "type": "integer"
+        },
+        "child_ages": {
+          "items": {
+            "type": "integer"
+          },
+          "title": "Child Ages",
+          "type": "array"
+        },
+        "pets": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Pets",
+          "type": "array"
+        }
+      },
+      "title": "Travellers",
+      "type": "object"
+    },
+    "TripProfile": {
+      "description": "Soft context (\"vibe\") inferred from how the user talks.",
+      "properties": {
+        "purpose": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Purpose"
+        },
+        "vibe": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Vibe"
+        },
+        "party": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Party"
+        },
+        "luggage": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Luggage"
+        },
+        "notes": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Notes",
+          "type": "array"
+        }
+      },
+      "title": "TripProfile",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "destination": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Destination"
+    },
+    "pickup_location": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Pickup Location"
+    },
+    "dropoff_location": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Dropoff Location"
+    },
+    "pickup_at": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Pickup At"
+    },
+    "dropoff_at": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Dropoff At"
+    },
+    "vehicle_class": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Vehicle Class"
+    },
+    "transmission": {
+      "anyOf": [
+        {
+          "enum": [
+            "automatic",
+            "manual"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Transmission"
+    },
+    "extras": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Extras",
+      "type": "array"
+    },
+    "driver_age": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Driver Age"
+    },
+    "passengers": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Passengers"
+    },
+    "flight_number": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Flight Number"
+    },
+    "travellers": {
+      "$ref": "#/$defs/Travellers"
+    },
+    "preferences": {
+      "$ref": "#/$defs/Preferences"
+    },
+    "trip": {
+      "$ref": "#/$defs/TripProfile"
+    },
+    "accepted_recommendations": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Accepted Recommendations",
+      "type": "array"
+    },
+    "rejected_recommendations": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Rejected Recommendations",
+      "type": "array"
+    },
+    "selected_offer_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Selected Offer Id"
+    },
+    "selected_offer": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Selected Offer"
+    },
+    "booking_options": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Booking Options"
+    },
+    "booking_config": {
+      "additionalProperties": true,
+      "title": "Booking Config",
+      "type": "object"
+    },
+    "summary": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Summary"
+    },
+    "quote": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Quote"
+    },
+    "draft_booking_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Draft Booking Id"
+    },
+    "confirmation_number": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Confirmation Number"
+    },
+    "reservation": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Reservation"
+    },
+    "status": {
+      "default": "collecting",
+      "enum": [
+        "collecting",
+        "quoted",
+        "awaiting_confirmation",
+        "confirmed"
+      ],
+      "title": "Status",
+      "type": "string"
+    },
+    "stage": {
+      "default": "discovery",
+      "enum": [
+        "discovery",
+        "planning",
+        "research",
+        "recommendation",
+        "configuration",
+        "booking",
+        "preparation",
+        "pickup",
+        "on_trip",
+        "return",
+        "completed"
+      ],
+      "title": "Stage",
+      "type": "string"
+    }
+  },
+  "title": "TripState",
+  "type": "object"
+}

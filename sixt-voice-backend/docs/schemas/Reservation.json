@@ -1,0 +1,40 @@
+{
+  "properties": {
+    "reservation_id": {
+      "title": "Reservation Id",
+      "type": "string"
+    },
+    "status": {
+      "default": "confirmed",
+      "title": "Status",
+      "type": "string"
+    },
+    "simulated": {
+      "default": false,
+      "title": "Simulated",
+      "type": "boolean"
+    },
+    "source": {
+      "default": "mock",
+      "title": "Source",
+      "type": "string"
+    },
+    "message": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Message"
+    }
+  },
+  "required": [
+    "reservation_id"
+  ],
+  "title": "Reservation",
+  "type": "object"
+}

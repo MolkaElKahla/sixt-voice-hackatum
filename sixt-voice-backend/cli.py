@@ -1,10 +1,17 @@
 #!/usr/bin/env python3
 """Terminal client.
 
-  python cli.py                         # in-process, uses .env (mock LLM + mock MCP by default)
-  python cli.py --ws ws://localhost:8000/ws   # talk to the running server (same protocol iOS will use)
+  python cli.py                         # in-process, uses .env
+  python cli.py --ws ws://localhost:8000/ws   # talk to the running server (same protocol iOS uses)
+  python cli.py --session <id>          # resume a journey
 
-Commands:  /confirm  /reset  /draft  /partial <text>  /interrupt  /quit
+Commands:
+  /confirm               tap Confirm (exact total from the summary)
+  /accept <id>           accept a recommendation   /decline <id>   decline it
+  /advance <moment>      demo clock: day_before | flight_delayed | arrived | on_trip | return_eve | returned
+  /trip  /draft  /recs   show trip state / legacy card / last recommendations
+  /partial <text>        partial transcript (speculative prefetch)
+  /interrupt  /reset  /quit
 Anything else is sent as if it were the final speech transcript.
 """
 import argparse
@@ -21,12 +28,15 @@ class Printer:
         self.done = asyncio.Event()
         self.done.set()
         self.last_draft: dict = {}
+        self.last_trip: dict = {}
+        self.last_recs: list = []
+        self.session_id = None
 
     async def handle(self, ev: dict):
         t, ms = ev.get("type"), ev.get("t_ms")
         stamp = f"{C['dim']}[{ms:>5}ms]{C['x']} " if ms is not None else ""
         if t == "speech":
-            tag = "💬" if ev["kind"] == "filler" else "🔊"
+            tag = {"filler": "💬", "notification": "📣"}.get(ev["kind"], "🔊")
             col = C["dim"] if ev["kind"] == "filler" else C["g"]
             print(f"{stamp}{tag} {col}{ev['text']}{C['x']}")
         elif t == "tool_call":
@@ -50,7 +60,35 @@ class Printer:
                 print(f"   {C['b']}👉 booking draft ready. Type /confirm to simulate tapping the Confirm button.{C['x']}")
             self.done.set()
         elif t == "confirmed":
-            print(f"{stamp}✅ {C['g']}CONFIRMED {ev['confirmation_number']}{C['x']}")
+            sim = " (simulated fallback)" if ev.get("simulated") else ""
+            print(f"{stamp}✅ {C['g']}CONFIRMED {ev['confirmation_number']} {ev.get('total', '')}{sim}{C['x']}")
+            if ev.get("note"):
+                print(f"      {C['dim']}{ev['note']}{C['x']}")
+        elif t == "ready":
+            self.session_id = ev.get("session_id")
+            print(f"{C['dim']}session {self.session_id}{C['x']}")
+        elif t == "trip":
+            self.last_trip = ev["trip"]
+        elif t == "offers":
+            for o in ev["offers"]:
+                print(f"      🚗 {C['c']}{o['title']} [{o['bucket']}] {o['seats']}p/{o['bags']}b "
+                      f"{o['total']} {o['currency']}  {'; '.join(o.get('reasons', []))}{C['x']}")
+        elif t == "context":
+            for h in ev["context"].get("hints", []):
+                print(f"      🌍 {C['dim']}{h}{C['x']}")
+        elif t == "recommendations":
+            self.last_recs = ev["recommendations"]
+            for r in ev["recommendations"]:
+                cost = f"{r['cost_delta']:+.2f} EUR" if isinstance(r.get("cost_delta"), (int, float)) else ""
+                print(f"      💡 {C['y']}{r['id']}{C['x']}: {r['title']} {cost} ({r['confidence']}, {r['source']})")
+        elif t == "booking_summary":
+            sm = ev["summary"]
+            print(f"{stamp}🧾 {C['b']}{sm['vehicle_title']}: {sm['total_display']}{C['x']}  "
+                  f"mileage={sm.get('mileage')} protection={sm.get('protection')} extras={sm.get('add_ons')}")
+            for line in sm.get("lines", []):
+                print(f"      {C['dim']}{line['label']}: {line['amount']}{C['x']}")
+        elif t == "notification":
+            print(f"{stamp}🔔 {C['b']}{ev['title']}{C['x']}" + (" (simulated data)" if ev.get("simulated") else ""))
         elif t == "interrupted":
             print(f"{stamp}✋ {C['r']}interrupted{C['x']}")
             self.done.set()
@@ -63,6 +101,7 @@ class Printer:
 async def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--ws", help="ws://host:port/ws to use the server instead of in-process")
+    ap.add_argument("--session", help="resume this session id")
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args()
     printer = Printer(args.verbose)
@@ -87,26 +126,30 @@ async def main():
     else:
         sys.path.insert(0, ".")
         from app.config import load_config
-        from app.factory import make_mcp
         from app.llm import make_llm
-        from app.orchestrator import VoiceSession
+        from app.sessions import SessionManager
+        from app.store import Store
 
         cfg = load_config()
         llm = make_llm(cfg)
-        session = VoiceSession(llm, await make_mcp(cfg), printer.handle, cfg)
-        print(f"{C['dim']}llm={cfg.llm_mode} mcp={cfg.mcp_mode}{C['x']}")
+        mgr = SessionManager(cfg, llm, Store(cfg.store_path))
+        session = await mgr.get_or_create(args.session)
+        session.subscribe(printer.handle)
+        override = f" weather_override={cfg.weather_override}" if cfg.weather_override else ""
+        print(f"{C['dim']}llm={cfg.llm_mode} sixt={cfg.mcp_mode} context={cfg.context_mode}{override}{C['x']}")
 
         async def send(msg):
             await session.handle_message(msg)
 
         async def close():
-            await session.close()
+            await mgr.close_all()
             if hasattr(llm, "close"):
                 await llm.close()
 
-    await send({"type": "hello", "client_context": {"locale": "en-DE", "city": "Garching"}})
-    print(f"{C['b']}Sixt voice CLI.{C['x']} Say something like: "
-          f"{C['c']}I need an SUV from Munich Airport to Salzburg this Friday for a ski weekend{C['x']}\n")
+    await send({"type": "hello", "session_id": args.session,
+                "client_context": {"locale": "en-DE", "city": "Garching"}})
+    print(f"{C['b']}SIXT Journey OS CLI.{C['x']} Say something like: "
+          f"{C['c']}I'm going to Italy this weekend with my boyfriend and my dog. I only drive BMW. Find me something comfortable.{C['x']}\n")
     while True:
         try:
             line = (await asyncio.to_thread(input, f"{C['b']}you> {C['x']}")).strip()
@@ -125,6 +168,18 @@ async def main():
             await send({"type": "interrupt"})
         elif line == "/draft":
             print(json.dumps(printer.last_draft, indent=2, ensure_ascii=False))
+        elif line == "/trip":
+            print(json.dumps(printer.last_trip, indent=2, ensure_ascii=False))
+        elif line == "/recs":
+            print(json.dumps(printer.last_recs, indent=2, ensure_ascii=False))
+        elif line.startswith(("/accept ", "/decline ")):
+            cmd, rid = line.split(" ", 1)
+            await send({"type": "accept_recommendation" if cmd == "/accept" else "decline_recommendation",
+                        "id": rid.strip()})
+            print(f"{C['dim']}({cmd[1:]}: {rid.strip()}){C['x']}")
+        elif line.startswith("/advance "):
+            await send({"type": "advance", "to": line.split(" ", 1)[1].strip()})
+            await asyncio.sleep(1.5)
         elif line.startswith("/partial "):
             await send({"type": "partial", "text": line[9:]})
             print(f"{C['dim']}(partial transcript sent: speculative prefetch only){C['x']}")

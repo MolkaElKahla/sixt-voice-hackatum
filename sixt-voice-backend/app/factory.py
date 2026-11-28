@@ -1,14 +1,10 @@
+"""Backwards-compatible factory names. Prefer app.sixt.make_backend."""
 from __future__ import annotations
 
 from .config import Config
-from .mock_mcp import MockSixtMCP
+from .sixt import make_backend
 
 
 async def make_mcp(cfg: Config):
-    if cfg.mcp_mode == "real":
-        from .real_mcp import RealSixtMCP
-
-        mcp = RealSixtMCP(cfg.mcp_url, cfg.mcp_auth_token)
-        await mcp.connect()
-        return mcp
-    return MockSixtMCP(latency=cfg.mock_latency)
+    """Legacy name: returns the SIXT domain backend (real stage MCP or offline mock)."""
+    return make_backend(cfg)

@@ -1,0 +1,95 @@
+{
+  "properties": {
+    "location_id": {
+      "title": "Location Id",
+      "type": "string"
+    },
+    "title": {
+      "title": "Title",
+      "type": "string"
+    },
+    "type": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Type"
+    },
+    "address": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Address"
+    },
+    "lat": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Lat"
+    },
+    "lon": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Lon"
+    },
+    "opening_hours": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Opening Hours",
+      "type": "array"
+    },
+    "is_branch": {
+      "default": true,
+      "title": "Is Branch",
+      "type": "boolean"
+    },
+    "selection_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Selection Id"
+    },
+    "source": {
+      "default": "mock",
+      "title": "Source",
+      "type": "string"
+    }
+  },
+  "required": [
+    "location_id",
+    "title"
+  ],
+  "title": "Location",
+  "type": "object"
+}

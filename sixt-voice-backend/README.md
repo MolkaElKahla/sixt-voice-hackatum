@@ -1,83 +1,95 @@
-# Sixt Voice Orchestrator (prototype backend)
+# SIXT Journey OS: voice-first mobility concierge (backend)
 
-Voice-first booking brain. iOS does STT/TTS and sends text; this service holds the
-conversation, the booking draft, the tool loop and streams events back.
+The agent takes responsibility for the whole rental journey. It understands the trip, checks real SIXT inventory and prices, real weather and routes, recommends only what helps, prepares the booking, waits for explicit approval, then stays with the customer through pickup and return.
 
-## Run (2 minutes)
-```bash
-python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env            # defaults = mock LLM + mock MCP, no network needed
+The iOS app does speech-to-text and text-to-speech and talks to this service.
+- **For the iOS developer:** [docs/API.md](docs/API.md) · [docs/IOS_INTEGRATION.md](docs/IOS_INTEGRATION.md) · [docs/schemas/](docs/schemas/)
+- **Architecture:** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 
-python cli.py                   # talk to it in the terminal (in-process)
-MOCK_WEATHER=snow python cli.py # force snow -> AWD recommendation
+## Run
 
-uvicorn app.server:app --reload --port 8000   # WebSocket server for the iOS app
-python cli.py --ws ws://localhost:8000/ws     # CLI against the running server
-pytest -q                                      # 19 tests
-```
-
-Windows PowerShell (run from `sixt-voice-backend`):
+Windows PowerShell (from `sixt-voice-backend`):
 ```powershell
 py -3 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-if (-not (Test-Path .env)) { Copy-Item .env.example .env }
-$env:MOCK_WEATHER = "snow"
-.\.venv\Scripts\python.exe cli.py
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }   # defaults = fully offline
+.\.venv\Scripts\python.exe cli.py                             # talk in the terminal
+& (Join-Path (Get-Location) ".venv\Scripts\python.exe") -m uvicorn app.server:app --reload --host 0.0.0.0 --port 8000
+.\.venv\Scripts\python.exe -m pytest -q                       # 51 offline tests
 ```
-To start the WebSocket server on Windows, run:
-```powershell
-& (Join-Path (Get-Location) ".venv\Scripts\python.exe") -m uvicorn app.server:app --reload --port 8000
+macOS/Linux: `python3 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt`, then the same commands.
+
+- **Server:** `ws://<host>:8000/ws`, `http://<host>:8000/v1/...`, the browser demo at `http://<host>:8000/`, and `GET /health`.
+- **CLI against the server:** `python cli.py --ws ws://localhost:8000/ws`.
+
+### Go live (real SIXT, real LLM, real weather/routes)
+In `.env`:
 ```
+LLM_MODE=openai          LLM_BASE_URL=…  LLM_MODEL=…  LLM_API_KEY=…   (HackaTUM SIXT gateway)
+MCP_MODE=real            MCP_URL=https://hackatum26-mcp-stage.goorange.sixt.com/customer/mcp
+CONTEXT_MODE=live
+CONFIRM_MODE=real_with_fallback      # + DEMO_DRIVER_* if you want stage to accept the confirm
+WEATHER_OVERRIDE=                    # set "sunny" on demo day to show the convertible upsell
+```
+- **Live contract test** (it never confirms): `RUN_LIVE=1 pytest -m live`. In PowerShell: `$env:RUN_LIVE="1"; .\.venv\Scripts\python.exe -m pytest -m live`.
 
-Try: `I need an SUV from Munich Airport to Salzburg this Friday for a ski weekend`
-then `back on sunday`, then `/confirm`.  Use `/partial <text>` to simulate a partial transcript.
+## The demo (about 3 minutes)
+Start the server live, or use `cli.py`. In the CLI, `/advance <moment>` jumps the journey clock.
 
-## Plug in the real Sixt LLM gateway
-Set in `.env`: `LLM_MODE=openai`, `LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY`
-(+ `LLM_AUTH_HEADER` / `LLM_AUTH_SCHEME` / `LLM_EXTRA_HEADERS` if auth isn't `Authorization: Bearer`).
-Needs an OpenAI-compatible `/chat/completions` with `stream=true` and tool calling.
-The ScriptedLLM is only for testing plumbing; the real conversation quality comes from
-the model + `app/prompt.py`.
+1. *"I'm going to Italy this weekend with my boyfriend and my dog. I only drive BMW. Find me something comfortable."*
+   - It extracts the destination, Fri–Sun, 2 adults, the dog, brand BMW (a hard filter) and comfort.
+   - It assumes your home branch and says so, or asks **one** grouped question.
+   - Weather and route checks are already running.
+2. *"Munich Airport, we're heading to Florence."*
+   - **Real route:** about 689 km and 7.5 h, DE → AT → IT, up to about 1,370 m (Brenner), with real weather.
+   - **Real SIXT offers:** it picks the **BMW 520 Touring** ("estate boot is easy for a dog"), with one alternative.
+   - **Evidence-based suggestions:**
+     - Winter equipment: the Italian and Austrian winter rules apply.
+     - Unlimited km: €2.55 against roughly €270 of per-km overage on a 1,500 km trip.
+     - Cross-border driving: €28.27.
+     - An additional driver for a 7.5-hour drive.
+     - With sunshine (`WEATHER_OVERRIDE=sunny`), the **BMW 2er Cabrio** for about €13 more, with an honest caveat about boot space for the dog.
+3. *"Take the BMW, add cross-border and unlimited kilometres."*
+   - A real SIXT booking draft and the real final summary: exact total, price lines, terms, pay at pickup.
+4. **Tap Confirm (or `/confirm`):** the real `ConfirmBooking` runs, falling back to a reservation flagged as simulated.
+5. **Proactive moments:**
+   - `/advance day_before`: the check-in reminder plus snow on the Brenner.
+   - `/advance flight_delayed`: "your flight lands 45 minutes late, move the pickup?"
+   - `/advance arrived`: "Welcome to Munich Airport. Your car is on level 3, spot …".
+   - `/advance return_eve`: "leave Florence around 09:30".
 
-## Plug in the real MCP
-Set `MCP_MODE=real`, `MCP_URL`, and `MCP_AUTH_TOKEN` in `.env`. The adapter uses the MCP 2.x
-Streamable HTTP client, discovers the server's tools dynamically, and forwards their schemas and
-calls to the LLM. It also exposes paginated resource, resource-template, and prompt listing and
-explicit resource reads. The supplied stage server currently advertises 14 tools and no resources,
-templates, or prompts. Its final booking and cancellation tools require explicit user consent.
+## What's real and what's simulated
+`GET /health` reports this at runtime.
 
-The workspace-level `.vscode/mcp.json` also registers the supplied stage endpoint with VS Code;
-reload the window to make its MCP tools available in Copilot Chat.
+| Integration | Status |
+|---|---|
+| SIXT locations, opening hours, offers, prices, booking draft, mileage, protection, add-ons, summary and terms | **Real**, stage MCP (`MCP_MODE=real`) |
+| SIXT ConfirmBooking | **Real** with a fallback to a reservation marked `simulated: true` (`CONFIRM_MODE`) |
+| LLM | **Real**, the HackaTUM SIXT gateway (OpenAI-compatible) |
+| Weather, elevation, geocoding | **Real**, Open-Meteo (no key). `WEATHER_OVERRIDE` is a labelled demo knob |
+| Route distance and duration, countries crossed | **Real**, OSRM plus Open-Meteo timezones |
+| Road rules (vignette, winter equipment, tolls, ZTL) | Curated table with cited sources. SIXT contract notes are flagged `verify_in_terms` |
+| Live traffic congestion | **Simulated** (known patterns); a provider slot is ready for a TomTom/HERE key |
+| Flight status | **Simulated** (`flight_delayed` trigger); a provider slot is ready |
+| Online check-in action, parking spot, key location, plate | **Simulated** and flagged. With `PICKUP_ASSIGNMENT=none` a spot is never shown |
+| Calendar | Provided by the iOS client (EventKit) |
+| Push notifications | Events over WS/REST only; APNs is not implemented |
+| Mock mode (`MCP_MODE=mock`, `CONTEXT_MODE=offline`) | Deterministic stand-ins with the same shapes, for tests and offline demos |
 
-## WebSocket protocol  (`ws://host:8000/ws`, JSON messages)
-Client -> server
-| type | fields | meaning |
-|---|---|---|
-| hello | client_context | device context: locale, city, local weather from WeatherKit... |
-| partial | text | partial STT transcript -> speculative prefetch (weather etc.) |
-| user_text | text | final transcript; starts a turn, interrupts a running one |
-| interrupt | | barge-in (user started talking over the bot) |
-| confirm | | user tapped Confirm (never an LLM action) |
-| reset | | new booking |
+## Layout
 
-Server -> client (all turn events carry `turn_id`, `t_ms`)
-`state`, `assistant_delta`, `speech {text, kind: sentence|filler, seq}`, `tool_call`,
-`tool_result`, `draft` (re-render the live booking card), `turn_done {metrics}`,
-`interrupted`, `confirmed`, `error`.
-
-Client rules: queue `speech` into TTS in `seq` order; on barge-in stop TTS, send `interrupt`
-(or just `user_text`), and drop any `speech` with an old `turn_id`.
-
-## Key design decisions
-* Booking draft = single source of truth, injected into every LLM turn (`app/models.py`).
-  Tools read their params from it, so the model can't mis-copy slots into a search.
-* Mock MCP mode keeps confirmation as a client action; real MCP mode follows the remote server's
-  confirmation and cancellation requirements.
-* Changing a booking-affecting slot after a quote auto-invalidates the quote and draft booking.
-* Streaming LLM tokens -> `SpeechChunker` -> `speech` events (first chunk can break at a comma).
-* Fillers ("Let me check what's available.") only when the model emitted no text before a slow tool.
-* Parallel tool calls for independent lookups; sequential when order matters.
-* Partial transcripts trigger forecast prefetch, shared with the later tool call (shielded from barge-in cancels).
-* Barge-in cancels the turn; history only keeps what was actually spoken + `[interrupted by user]`,
-  and never a dangling tool_call.
+| Path | What it holds |
+|---|---|
+| `app/orchestrator.py` | VoiceSession: streaming, speech chunks, instant acknowledgment, barge-in, phased parallel tools, notifications |
+| `app/tools.py` | The 7 LLM tools, background prefetch, the consent gates, confirm |
+| `app/models.py` | TripState (the single source of truth, legacy-compatible `draft_view`) |
+| `app/sixt/` | Domain models, plus real (stage MCP) and mock backends |
+| `app/real_mcp.py` | MCP 2.x Streamable HTTP client (runner-task lifecycle, reconnect) |
+| `app/vehicles.py` · `app/pricing.py` · `app/recommender.py` | Deterministic ranking, money and suggestions |
+| `app/context/` | Weather, routing, rules, traffic, flight, calendar |
+| `app/journey.py` | Checklist, pickup guidance, return plan, proactive messages |
+| `app/sessions.py` · `app/store.py` | Session registry and resume, SQLite and audit |
+| `app/server.py` · `app/api_v1.py` | WebSocket, REST/SSE, health |
+| `app/prompt.py` | Concierge persona and conversation rules |
+| `cli.py` | Terminal client |
+| `scripts/export_schemas.py` | Exports the JSON Schemas for iOS |

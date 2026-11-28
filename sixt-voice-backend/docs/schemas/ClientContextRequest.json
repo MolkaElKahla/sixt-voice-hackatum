@@ -1,0 +1,14 @@
+{
+  "properties": {
+    "client_context": {
+      "additionalProperties": true,
+      "title": "Client Context",
+      "type": "object"
+    }
+  },
+  "required": [
+    "client_context"
+  ],
+  "title": "ClientContext",
+  "type": "object"
+}

@@ -1,0 +1,50 @@
+{
+  "properties": {
+    "initial_text": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Transcribed request, e.g. from the Siri App Intent",
+      "title": "Initial Text"
+    },
+    "client_context": {
+      "additionalProperties": true,
+      "title": "Client Context",
+      "type": "object"
+    },
+    "profile": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Profile"
+    },
+    "session_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Resume this session if it exists",
+      "title": "Session Id"
+    }
+  },
+  "title": "CreateSession",
+  "type": "object"
+}

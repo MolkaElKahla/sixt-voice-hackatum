@@ -1,0 +1,171 @@
+{
+  "properties": {
+    "offer_id": {
+      "title": "Offer Id",
+      "type": "string"
+    },
+    "matrix_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Matrix Id"
+    },
+    "title": {
+      "title": "Title",
+      "type": "string"
+    },
+    "brand": {
+      "title": "Brand",
+      "type": "string"
+    },
+    "subtitle": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Subtitle"
+    },
+    "group_type": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Group Type"
+    },
+    "bucket": {
+      "default": "sedan",
+      "title": "Bucket",
+      "type": "string"
+    },
+    "body_style": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Body Style"
+    },
+    "transmission": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Transmission"
+    },
+    "seats": {
+      "default": 5,
+      "title": "Seats",
+      "type": "integer"
+    },
+    "bags": {
+      "default": 2,
+      "title": "Bags",
+      "type": "integer"
+    },
+    "is_electric": {
+      "default": false,
+      "title": "Is Electric",
+      "type": "boolean"
+    },
+    "is_hybrid": {
+      "default": false,
+      "title": "Is Hybrid",
+      "type": "boolean"
+    },
+    "drivetrain": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Drivetrain"
+    },
+    "total": {
+      "title": "Total",
+      "type": "number"
+    },
+    "per_day": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Per Day"
+    },
+    "currency": {
+      "default": "EUR",
+      "title": "Currency",
+      "type": "string"
+    },
+    "days": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Days"
+    },
+    "image_url": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Image Url"
+    },
+    "source": {
+      "default": "mock",
+      "title": "Source",
+      "type": "string"
+    }
+  },
+  "required": [
+    "offer_id",
+    "title",
+    "brand",
+    "total"
+  ],
+  "title": "Offer",
+  "type": "object"
+}
