@@ -10,7 +10,9 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import time
 import uuid
+from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import AsyncIterator
@@ -43,21 +45,90 @@ class OpenAICompatLLM:
             base_url=cfg.llm_base_url, headers=headers,
             timeout=httpx.Timeout(connect=5, read=60, write=10, pool=5))
 
-    async def stream(self, messages: list[dict], tools: list[dict]) -> AsyncIterator[LLMEvent]:
-        payload = {
-            "model": self.cfg.llm_model,
-            "messages": messages,
-            "tools": tools,
-            "tool_choice": "auto",
-            "stream": True,
-            "temperature": self.cfg.llm_temperature,
-        }
-        calls: dict[int, dict] = {}
-        try:
-            async with self.client.stream("POST", "/chat/completions", json=payload) as r:
-                if r.status_code >= 400:
-                    body = (await r.aread()).decode(errors="replace")[:500]
-                    raise LLMError(f"gateway {r.status_code}: {body}")
+    # models that rejected a sampling temperature once (reasoning models): don't send it again
+    _no_temperature: set[str] = set()
+
+    @staticmethod
+    def parse_model(spec: str) -> tuple[str, str | None]:
+        """'gpt-5-mini@minimal' -> ('gpt-5-mini', 'minimal'): optional reasoning effort per model."""
+        name, _, effort = (spec or "").partition("@")
+        return name, (effort or None)
+
+    def _payload(self, model_spec: str, messages: list[dict], tools: list[dict]) -> dict:
+        model, effort = self.parse_model(model_spec)
+        effort = effort or self.cfg.llm_reasoning_effort or None
+        payload = {"model": model, "messages": messages, "stream": True}
+        if tools:
+            payload.update(tools=tools, tool_choice="auto")
+        if model not in self._no_temperature:
+            payload["temperature"] = self.cfg.llm_temperature
+        if effort and effort != "default":
+            payload["reasoning_effort"] = effort
+        return payload
+
+    # ---- client-side pacing: the gateway key allows ~60 requests/min shared by the whole team
+    _sent: deque = deque()
+
+    async def _pace(self) -> None:
+        rpm = self.cfg.llm_rpm
+        if rpm <= 0:
+            return
+        now = time.monotonic()
+        while self._sent and now - self._sent[0] > 60:
+            self._sent.popleft()
+        if len(self._sent) >= rpm:
+            await asyncio.sleep(max(0.0, 60 - (now - self._sent[0])) + 0.05)
+        self._sent.append(time.monotonic())
+
+    async def stream(self, messages: list[dict], tools: list[dict], model: str | None = None) -> AsyncIterator[LLMEvent]:
+        """Streams one step. Before any token is out: retries 429 briefly, falls back to
+        LLM_FALLBACK_MODELS on 5xx / model errors / connection problems (voice must not go silent)."""
+        specs = [model or self.cfg.llm_model] + [m for m in self.cfg.llm_fallback_models if m != (model or self.cfg.llm_model)]
+        last_err: Exception | None = None
+        for spec in specs:
+            calls: dict[int, dict] = {}
+            payload = self._payload(spec, messages, tools)
+            started = False
+            try:
+                for attempt in range(4):
+                    await self._pace()
+                    async with self.client.stream("POST", "/chat/completions", json=payload) as r:
+                        if r.status_code >= 400:
+                            body = (await r.aread()).decode(errors="replace")[:500]
+                            if r.status_code == 400 and "temperature" in body and "temperature" in payload:
+                                self._no_temperature.add(payload["model"])
+                                payload.pop("temperature")
+                                continue
+                            if r.status_code == 429 and attempt < 2:
+                                await asyncio.sleep(1.0 + attempt)
+                                continue
+                            raise LLMError(f"gateway {r.status_code} ({payload['model']}): {body}")
+                        async for ev in self._read(r, calls):
+                            started = True
+                            yield ev
+                        break
+            except httpx.HTTPError as e:
+                last_err = LLMError(f"gateway connection problem ({payload['model']}): {e}")
+                if started:
+                    raise last_err from e
+                continue
+            except LLMError as e:
+                last_err = e
+                if started:
+                    raise
+                continue
+            if calls:
+                out = []
+                for i in sorted(calls):
+                    c = calls[i]
+                    out.append({"id": c["id"] or f"call_{uuid.uuid4().hex[:8]}", "name": c["name"],
+                                "arguments": c["arguments"] or "{}"})
+                yield LLMEvent("tool_calls", tool_calls=out)
+            return
+        raise last_err or LLMError("no model available")
+
+    @staticmethod
+    async def _read(r, calls: dict[int, dict]) -> AsyncIterator[LLMEvent]:
                 async for line in r.aiter_lines():
                     if not line.startswith("data:"):
                         continue
@@ -82,15 +153,6 @@ class OpenAICompatLLM:
                             slot["name"] += fn["name"]
                         if fn.get("arguments"):
                             slot["arguments"] += fn["arguments"]
-        except httpx.HTTPError as e:
-            raise LLMError(f"gateway connection problem: {e}") from e
-        if calls:
-            out = []
-            for i in sorted(calls):
-                c = calls[i]
-                out.append({"id": c["id"] or f"call_{uuid.uuid4().hex[:8]}", "name": c["name"],
-                            "arguments": c["arguments"] or "{}"})
-            yield LLMEvent("tool_calls", tool_calls=out)
 
     async def close(self):
         await self.client.aclose()
@@ -290,7 +352,7 @@ class ScriptedLLM:
                 in ("add_addon", "select_mileage")][:2]
 
     # ------------------------------------------------------------------ dialogue policy
-    async def stream(self, messages: list[dict], tools: list[dict]) -> AsyncIterator[LLMEvent]:
+    async def stream(self, messages: list[dict], tools: list[dict], model: str | None = None) -> AsyncIterator[LLMEvent]:
         await asyncio.sleep(0.15 * self.latency)  # fake time-to-first-token
         sysmsg = messages[0]["content"]
         trip = json.loads(re.search(r"<trip>(.*?)</trip>", sysmsg, re.S).group(1))

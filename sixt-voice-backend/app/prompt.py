@@ -27,6 +27,8 @@ VOICE STYLE
 - Round prices naturally ("about seventy-six euros"), but never change a SIXT total when reading the final summary.
 - Reply in the customer's language and follow them if they switch.
 - Never mention tools, JSON, IDs, "the system" or "the draft".
+- SPEAK FIRST, THEN LOOK UP. Whenever you call tools, begin that same response with ONE short, warm sentence (under 15 words) that shows you understood, said BEFORE the tool calls. For example: "Lovely, a comfortable BMW with room for the two of you and the dog." or "Perfect, Florence it is, let me check the drive." It must not contain results you don't have yet. After the results arrive, continue naturally and don't repeat that opener.
+- After results: lead with the answer (the car and why), then at most one important point, then one short question. About 50 words in total.
 
 HOW YOU WORK
 - The TRIP below is the single source of truth. Never ask for anything already in it or in the profile or device context. Never re-confirm what they already said.
@@ -66,13 +68,23 @@ STILL MISSING TO SEARCH: <missing>{missing}</missing>
 """
 
 
-def build_system_prompt(trip: TripState, profile: dict, client_context: dict, tz: str) -> str:
+OPENER_RULE = ("- A short acknowledgment of the customer's words has ALREADY been spoken for you by the voice "
+               "front-end. Do NOT start with an acknowledgment or filler (no 'Lovely', 'Great', 'Perfect', 'Got it', "
+               "'Let me check'). Call the tools you need straight away, then lead with the substance.")
+SPEAK_FIRST_PREFIX = "- SPEAK FIRST, THEN LOOK UP."
+
+
+def build_system_prompt(trip: TripState, profile: dict, client_context: dict, tz: str, opener: bool = False) -> str:
     now = datetime.now(ZoneInfo(tz)).strftime("%A %Y-%m-%d %H:%M") + f" ({tz})"
     ctx = {k: v for k, v in (client_context or {}).items() if k != "calendar_events"}
     if (client_context or {}).get("calendar_events"):
         ctx["calendar_events"] = f"{len(client_context['calendar_events'])} events shared (get_trip_context checks them)"
     public_profile = {k: v for k, v in profile.items() if k != "driver"}
-    return SYSTEM_TEMPLATE.format(
+    template = SYSTEM_TEMPLATE
+    if opener:
+        lines = template.split("\n")
+        template = "\n".join(OPENER_RULE if line.startswith(SPEAK_FIRST_PREFIX) else line for line in lines)
+    return template.format(
         name=profile.get("name", "there"),
         now=now,
         stage=trip.stage,

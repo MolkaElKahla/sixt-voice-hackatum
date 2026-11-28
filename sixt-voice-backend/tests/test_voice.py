@@ -1,0 +1,87 @@
+"""Two-model voice: fast opener + main model."""
+import asyncio
+
+from app.llm import LLMEvent, ScriptedLLM
+from app.speech import safe_opener
+from helpers import DEMO_1, make_session, run
+
+
+def test_safe_opener_blocks_anything_factual():
+    assert safe_opener("Lovely, a comfortable BMW for the two of you and your dog.") == \
+        "Lovely, a comfortable BMW for the two of you and your dog."
+    assert safe_opener('"Perfect." Then more text.') == "Perfect."
+    for bad in ("It's only 76 euros!", "Great, it's available.", "Done, I've booked it.", "Shall I book it?",
+                "€13 more.", "One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen."):
+        assert safe_opener(bad) is None, bad
+
+
+class TwoModelLLM:
+    """Fast model answers instantly; main model is the scripted agent (slower)."""
+
+    def __init__(self):
+        self.main = ScriptedLLM(latency=2.0)
+        self.system_prompts = []
+
+    async def stream(self, messages, tools, model=None):
+        if model == "fast":
+            await asyncio.sleep(0.05)
+            yield LLMEvent("text", text="Lovely, a comfortable BMW for you two and the dog.")
+            return
+        self.system_prompts.append(messages[0]["content"])
+        async for ev in self.main.stream(messages, tools):
+            yield ev
+
+
+def test_opener_speaks_first_and_is_recorded_once():
+    async def go():
+        llm = TwoModelLLM()
+        s, ev = make_session(llm=llm, latency=0.0)
+        s.opener_model = "fast"
+        await s.start_turn(DEMO_1)
+        await s.wait_idle()
+        speech = [e for e in ev if e["type"] == "speech"]
+        assert speech[0].get("opener") and speech[0]["text"].startswith("Lovely")
+        assert "ALREADY been spoken" in llm.system_prompts[0]  # main model told not to re-acknowledge
+        said = " ".join(m.get("content") or "" for m in s.history if m["role"] == "assistant")
+        assert said.count("Lovely, a comfortable BMW for you two") == 1
+        done = next(e for e in ev if e["type"] == "turn_done")["metrics"]
+        assert done["opener_ms"] < done["total_ms"]
+    run(go())
+
+
+def test_opener_is_dropped_when_main_model_already_spoke():
+    class SlowOpener(TwoModelLLM):
+        async def stream(self, messages, tools, model=None):
+            if model == "fast":
+                await asyncio.sleep(1.0)
+                yield LLMEvent("text", text="Lovely.")
+                return
+            async for ev in self.main.stream(messages, tools):
+                yield ev
+
+    async def go():
+        llm = SlowOpener()
+        llm.main = ScriptedLLM(latency=0.0)
+        s, ev = make_session(llm=llm)
+        s.opener_model = "fast"
+        await s.start_turn(DEMO_1)
+        await s.wait_idle()
+        assert not any(e.get("opener") for e in ev if e["type"] == "speech")
+    run(go())
+
+
+def test_questions_get_a_canned_opener_never_a_guessed_answer():
+    from app.speech import is_question
+
+    assert is_question("What do I need to bring to the counter?") and is_question("where are the keys")
+    assert not is_question("I'm going to Italy with my dog")
+
+    async def go():
+        llm = TwoModelLLM()
+        s, ev = make_session(llm=llm)
+        s.opener_model = "fast"
+        await s.start_turn("What do I need to bring to the counter?")
+        await s.wait_idle()
+        first = next(e for e in ev if e["type"] == "speech")
+        assert first.get("opener") and first["text"] == "Let me check that for you."
+    run(go())

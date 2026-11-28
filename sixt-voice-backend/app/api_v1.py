@@ -23,6 +23,7 @@ class CreateSession(BaseModel):
     client_context: dict[str, Any] = Field(default_factory=dict)
     profile: Optional[dict[str, Any]] = None
     session_id: Optional[str] = Field(None, description="Resume this session if it exists")
+    model: Optional[str] = Field(None, description="LLM model for this session, e.g. claude-haiku-5.5 or gpt-5-mini@minimal")
 
 
 class Message(BaseModel):
@@ -57,7 +58,8 @@ async def _session(request: Request, sid: str):
 def _view(s) -> dict:
     return {"session_id": s.session_id, "stage": s.trip.stage, "status": s.trip.status,
             "trip": s.trip_event()["trip"], "draft": s.trip.draft_view(), "summary": s.trip.summary,
-            "notifications": s.notifications[-10:], "last_eid": s.last_eid}
+            "notifications": s.notifications[-10:], "last_eid": s.last_eid,
+            "model": s.model or s.cfg.llm_model}
 
 
 def _sse(ev: dict) -> str:
@@ -94,6 +96,8 @@ async def create_session(body: CreateSession, request: Request):
     or use POST /sessions/{id}/messages for SSE instead of initial_text."""
     s = await _mgr(request).get_or_create(body.session_id, body.profile)
     s.client_context.update(body.client_context or {})
+    if body.model:
+        s.model = body.model
     turn_id = None
     if body.initial_text:
         turn_id = await s.start_turn(body.initial_text)

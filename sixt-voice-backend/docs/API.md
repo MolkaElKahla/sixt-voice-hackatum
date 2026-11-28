@@ -21,7 +21,7 @@ All messages are JSON text frames.
 
 | type | fields | meaning |
 |---|---|---|
-| `hello` | `session_id?`, `replay_from_eid?`, `client_context?`, `initial_text?`, `profile?` | Must be the first message. Without `session_id` a new journey starts. With `session_id` the journey resumes. `replay_from_eid` re-sends missed events (use `0` after a Siri start). `initial_text` starts a turn right away. |
+| `hello` | `session_id?`, `replay_from_eid?`, `client_context?`, `initial_text?`, `profile?`, `model?`, `opener_model?` | Must be the first message. `model` / `opener_model` override the LLM per session (A/B tests; `""` turns the opener off). Without `session_id` a new journey starts. With `session_id` the journey resumes. `replay_from_eid` re-sends missed events (use `0` after a Siri start). `initial_text` starts a turn right away. |
 | `partial` | `text` | Partial STT transcript. Starts speculative prefetch (geocoding and weather). Send it debounced, about every 300 ms. |
 | `user_text` | `text` | Final transcript. Starts a turn and interrupts a running one. |
 | `interrupt` | | Barge-in: the user started talking over the agent. |
@@ -46,7 +46,7 @@ Every event has `type`, `eid` (a monotonic event id per session, useful for repl
 |---|---|---|
 | `ready` | `session_id`, `draft`, `trip`, `notifications[]` | Store `session_id` (in UserDefaults) for resume. |
 | `state` | `state`: `thinking` \| `listening` | Orb animation. |
-| `speech` | `text`, `kind`: `sentence` \| `filler` \| `notification`, `seq` | **Queue into TTS in `seq` order.** Drop speech whose `turn_id` is older than the current one. |
+| `speech` | `text`, `kind`: `sentence` \| `filler` \| `notification`, `seq`, `opener?` | **Queue into TTS in `seq` order.** Drop speech whose `turn_id` is older than the current one. Text is already TTS-normalized. `opener: true` marks the instant acknowledgment from the fast model. |
 | `assistant_delta` | `text` | Raw tokens for live captions (optional). |
 | `tool_call` / `tool_result` | `name`, `args` / `result` | Debug, or "Checking weather and roads…" hints. |
 | `draft` | `draft` | Legacy booking card. The existing `TripDraft.parse` keeps working: same keys. |

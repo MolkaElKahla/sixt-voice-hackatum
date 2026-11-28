@@ -292,3 +292,21 @@ def test_proactive_notifications_after_booking():
         assert any(e["type"] == "speech" and e["kind"] == "notification" for e in ev)
         assert len(s.notifications) == 4
     run(go())
+
+
+def test_tts_normalization_for_device_voices():
+    from app.speech import for_tts
+    assert for_tts("The total is 82.81 EUR.") == "The total is 82 euros 81."
+    assert for_tts("Total 75,00 €") == "Total 75 euros"
+    assert for_tts("€13 more") == "13 euros more"
+    assert for_tts("689 km, 7.5 h, 1370 m") == "689 kilometres, 7.5 hours, 1370 metres"
+    assert for_tts("Unlimited km") == "Unlimited kilometres"
+    assert for_tts("Reservation 9447712782.") == "Reservation 9 4 4 7 7 1 2 7 8 2."
+
+
+def test_chunker_never_splits_a_streaming_price():
+    c = SpeechChunker()
+    out = []
+    for tok in ["The total is 82", ".", "81 EUR", " with unlimited km. ", "Tap Confirm."]:
+        out += c.feed(tok)
+    assert out == ["The total is 82 euros 81 with unlimited kilometres."] and c.flush() == "Tap Confirm."

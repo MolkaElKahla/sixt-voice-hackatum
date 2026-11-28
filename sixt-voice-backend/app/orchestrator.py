@@ -49,7 +49,7 @@ from .journey import TRIGGERS
 from .llm import LLMError
 from .models import TripState
 from .prompt import DEFAULT_PROFILE, build_mcp_system_prompt, build_system_prompt
-from .speech import SpeechChunker
+from .speech import QUESTION_OPENERS, SpeechChunker, is_question, opener_messages, safe_opener
 from .tools import PARALLEL_SAFE, SLOW_TOOLS, TOOL_PHASE, ToolRuntime
 
 log = logging.getLogger("session")
@@ -62,6 +62,7 @@ FILLERS = {
     "select_vehicle": ["I'll hold that car for you."],
     "configure_booking": ["Putting the final details together."],
 }
+PROGRESS = ["Just comparing the options.", "Nearly there.", "One more second."]
 ACKS = ["One moment.", "Okay, one second.", "Sure, one moment."]
 FALLBACK_SPEECH = "Sorry, I lost the connection for a second. Could you say that again?"
 MAX_HISTORY = 48
@@ -71,8 +72,11 @@ TRIP_EVENT_EXCLUDE = {"booking_options"}
 class VoiceSession:
     def __init__(self, llm, backend, send: Optional[Send], cfg: Config, profile: dict | None = None,
                  session_id: str | None = None, context: ContextService | None = None,
-                 audit: Callable[[str, str, dict, dict], None] | None = None):
+                 audit: Callable[[str, str, dict, dict], None] | None = None, model: str | None = None):
         self.llm, self.backend, self.cfg = llm, backend, cfg
+        self.model = model  # per-session LLM override (A/B voice tests); None = LLM_MODEL
+        # fast "voice front-end" model; None = off (only meaningful with the real gateway)
+        self.opener_model = (cfg.opener_model or None) if cfg.llm_mode == "openai" else None
         self.mcp = backend  # legacy alias
         self.session_id = session_id or uuid.uuid4().hex[:12]
         self.profile = profile or dict(DEFAULT_PROFILE)
@@ -145,7 +149,12 @@ class VoiceSession:
         t = msg.get("type")
         if t == "hello":
             self.client_context.update(msg.get("client_context") or {})
-            await self._send({"type": "ready", "session_id": self.session_id, "draft": self.trip.draft_view(),
+            if msg.get("model"):
+                self.model = str(msg["model"])
+            if "opener_model" in msg:
+                self.opener_model = msg["opener_model"] or None
+            await self._send({"type": "ready", "session_id": self.session_id, "model": self.model or self.cfg.llm_model,
+                              "draft": self.trip.draft_view(),
                               "trip": self.trip.model_dump(exclude=TRIP_EVENT_EXCLUDE),
                               "notifications": self.notifications[-5:]})
             if msg.get("initial_text"):
@@ -271,7 +280,7 @@ class VoiceSession:
         self.history.append({"role": "assistant", "content": f"[proactive {trigger}] {n['speak']}"})
         await self._send(n)
         await self._send({"type": "speech", "text": n["speak"], "kind": "notification", "seq": 0,
-                          "turn_id": self._turn_id, "rec_actions": self.tools.rec_actions})
+                          "turn_id": self._turn_id})
         await self._send(self.trip_event())
         self._persist()
         return n
@@ -297,25 +306,72 @@ class VoiceSession:
             ev["turn_id"], ev["t_ms"] = turn_id, ms()
             await self._send(ev)
 
-        async def speak(text: str, kind: str = "sentence") -> None:
+        last_spoken = [0.0]
+        real_spoken = [False]
+        progress_said = [False]
+        opener_said = {"text": None, "recorded": False}
+
+        async def speak(text: str, kind: str = "sentence", **extra) -> None:
             nonlocal seq
+            last_spoken[0] = time.perf_counter()
             if metrics["first_speech_ms"] is None:
                 metrics["first_speech_ms"] = ms()
-            await emit({"type": "speech", "text": text, "kind": kind, "seq": seq})
+            if kind == "sentence" and metrics.get("first_sentence_ms") is None:
+                metrics["first_sentence_ms"] = ms()
+            await emit({"type": "speech", "text": text, "kind": kind, "seq": seq, **extra})
             seq += 1
             if kind != "filler":
+                real_spoken[0] = True
                 step_spoken.append(text)
 
+        def with_opener(content: str | None) -> str | None:
+            """Record the front-end opener in history as part of what the agent said."""
+            if opener_said["text"] and not opener_said["recorded"]:
+                opener_said["recorded"] = True
+                return f"{opener_said['text']} {content or ''}".strip()
+            return content
+
+        prev_assistant = next((m.get("content") for m in reversed(self.history)
+                               if m["role"] == "assistant" and m.get("content")), "")
         self.history.append({"role": "user", "content": user_text})
         await emit({"type": "state", "state": "thinking"})
+
+        opener_model = self.opener_model
+        use_opener = bool(opener_model) and not self.tools.uses_remote_mcp
+
+        async def opener() -> None:
+            # Two-model voice: a fast model speaks one contextual acknowledgment (~0.5 s) while the
+            # main model plans and calls tools. Never facts: anything with digits/prices/claims is dropped.
+            try:
+                if is_question(user_text):
+                    lang = str(self.client_context.get("locale") or "en")[:2].lower()
+                    text = QUESTION_OPENERS.get(lang, QUESTION_OPENERS["en"])
+                    await asyncio.sleep(0.25)  # let the main model win if it's instant
+                else:
+                    text = ""
+                    async for ev in self.llm.stream(opener_messages(prev_assistant or "", user_text), [],
+                                                    model=opener_model):
+                        if ev.kind == "text":
+                            text += ev.text
+                    text = safe_opener(text)
+                if text and not real_spoken[0] and ms() < 4000:
+                    opener_said["text"] = text
+                    metrics["opener_ms"] = ms()
+                    await speak(text, opener=True)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001  the opener is best-effort
+                log.info("opener failed: %s", e)
 
         async def acknowledge() -> None:
             # Immediate conversational acknowledgment: never leave the customer in silence while
             # the model plans. Neutral wording, so it fits any answer that follows.
-            await asyncio.sleep(self.cfg.ack_after_ms / 1000)
+            delay = self.cfg.ack_after_ms / 1000 + (0.8 if use_opener else 0)
+            await asyncio.sleep(delay)
             if metrics["first_speech_ms"] is None:
                 await speak(random.choice(ACKS), kind="filler")
 
+        opener_task = asyncio.create_task(opener()) if use_opener else None
         ack_task = asyncio.create_task(acknowledge()) if self.cfg.ack_after_ms > 0 else None
         try:
             tool_schemas = await self.tools.llm_schemas()
@@ -325,38 +381,60 @@ class VoiceSession:
                 system_prompt = (
                     build_mcp_system_prompt(self.client_context, self.cfg.timezone)
                     if self.tools.uses_remote_mcp else
-                    build_system_prompt(self.trip, self.profile, self.client_context, self.cfg.timezone)
+                    build_system_prompt(self.trip, self.profile, self.client_context, self.cfg.timezone,
+                                        opener=use_opener)
                 )
                 chunker = SpeechChunker()
                 step_text, tool_calls = "", []
 
-                async for ev in self.llm.stream(self._messages(system_prompt), tool_schemas):
-                    if ev.kind == "text":
-                        if metrics["first_token_ms"] is None:
-                            metrics["first_token_ms"] = ms()
-                        step_text += ev.text
-                        await emit({"type": "assistant_delta", "text": ev.text})
-                        for chunk in chunker.feed(ev.text):
-                            await speak(chunk)
-                    elif ev.kind == "tool_calls":
-                        tool_calls = ev.tool_calls
+                kw = {"model": self.model} if self.model else {}
+                gap_task = None
+                if _step > 0 and not progress_said[0]:
+                    async def bridge_gap() -> None:
+                        # the model is composing from tool results; never leave >3.5 s of silence
+                        await asyncio.sleep(max(0.0, 3.5 - (time.perf_counter() - last_spoken[0])))
+                        while time.perf_counter() - last_spoken[0] < 3.5:
+                            await asyncio.sleep(0.2)
+                        if not progress_said[0]:
+                            progress_said[0] = True
+                            await speak(random.choice(PROGRESS), kind="filler")
+                    gap_task = asyncio.create_task(bridge_gap())
+                try:
+                    async for ev in self.llm.stream(self._messages(system_prompt), tool_schemas, **kw):
+                        if ev.kind == "text":
+                            if gap_task:
+                                gap_task.cancel()
+                                gap_task = None
+                            if metrics["first_token_ms"] is None:
+                                metrics["first_token_ms"] = ms()
+                            step_text += ev.text
+                            await emit({"type": "assistant_delta", "text": ev.text})
+                            for chunk in chunker.feed(ev.text):
+                                await speak(chunk)
+                        elif ev.kind == "tool_calls":
+                            tool_calls = ev.tool_calls
+                finally:
+                    if gap_task:
+                        gap_task.cancel()
                 tail = chunker.flush()
                 if tail:
                     await speak(tail)
 
                 if not tool_calls:
-                    if step_text.strip():
-                        self.history.append({"role": "assistant", "content": step_text})
+                    content = with_opener(step_text.strip() or None)
+                    if content:
+                        self.history.append({"role": "assistant", "content": content})
                     break
 
                 # natural filler so there is never dead air during a slow tool
-                if not step_text.strip():
+                quiet_for = time.perf_counter() - last_spoken[0]
+                if not step_text.strip() and (metrics["first_speech_ms"] is None or quiet_for > 2.5):
                     slow = [c["name"] for c in tool_calls if c["name"] in SLOW_TOOLS and c["name"] in FILLERS]
                     if slow:
                         await speak(random.choice(FILLERS[slow[0]]), kind="filler")
 
                 assistant_msg = {
-                    "role": "assistant", "content": step_text or None,
+                    "role": "assistant", "content": with_opener(step_text or None),
                     "tool_calls": [{"id": c["id"], "type": "function",
                                     "function": {"name": c["name"], "arguments": c["arguments"]}}
                                    for c in tool_calls],
@@ -376,7 +454,10 @@ class VoiceSession:
         except asyncio.CancelledError:
             # user barged in: remember only what was actually (about to be) spoken
             if step_spoken:
-                self.history.append({"role": "assistant", "content": " ".join(step_spoken) + " [interrupted by user]"})
+                if opener_said["text"] in step_spoken:
+                    opener_said["recorded"] = True
+                self.history.append({"role": "assistant", "content": with_opener(" ".join(step_spoken))
+                                     + " [interrupted by user]"})
             raise
         except LLMError as e:
             log.error("LLM error: %s", e)
@@ -391,8 +472,9 @@ class VoiceSession:
             await emit({"type": "turn_done", "metrics": {**metrics, "total_ms": ms(), "failed": True}})
             await emit({"type": "state", "state": "listening"})
         finally:
-            if ack_task:
-                ack_task.cancel()
+            for t in (ack_task, opener_task):
+                if t:
+                    t.cancel()
             self._persist()
 
     async def _run_tools(self, calls: list[dict], emit, metrics: dict) -> list[dict]:
@@ -439,7 +521,7 @@ class VoiceSession:
         return {"session_id": self.session_id, "trip": self.trip.model_dump(), "history": self.history,
                 "client_context": self.client_context, "profile": self.profile,
                 "notifications": self.notifications, "sent_triggers": sorted(self.sent_triggers),
-                "turn_id": self._turn_id, "rec_actions": self.tools.rec_actions}
+                "turn_id": self._turn_id, "rec_actions": self.tools.rec_actions, "model": self.model}
 
     def load_state(self, state: dict) -> None:
         loaded = TripState.model_validate(state.get("trip") or {})
@@ -452,6 +534,7 @@ class VoiceSession:
         self.sent_triggers = set(state.get("sent_triggers") or [])
         self._turn_id = int(state.get("turn_id") or 0)
         self.tools.rec_actions = state.get("rec_actions") or {}
+        self.model = state.get("model") or self.model
         # rehydrate deterministic caches the tools rely on
         if self.trip.booking_options:
             from .sixt.base import BookingOptions

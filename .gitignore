@@ -7,3 +7,6 @@ __pycache__/
 .ruff_cache/
 # local journey store (SQLite)
 sixt-voice-backend/data/
+
+# model benchmark output
+sixt-voice-backend/bench_results/

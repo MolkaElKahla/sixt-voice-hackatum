@@ -33,6 +33,19 @@ WEATHER_OVERRIDE=                    # set "sunny" on demo day to show the conve
 ```
 - **Live contract test** (it never confirms): `RUN_LIVE=1 pytest -m live`. In PowerShell: `$env:RUN_LIVE="1"; .\.venv\Scripts\python.exe -m pytest -m live`.
 
+## Voice: choosing and testing models
+The gateway has no speech models, so audio is device TTS/STT (iOS `AVSpeechSynthesizer` and `SFSpeechRecognizer`, or the browser in the web demo). The gateway model decides **what** is said and **how fast**.
+
+- **Two-model voice (`OPENER_MODEL=gpt-4o-mini`):** a fast model speaks one contextual acknowledgment about 0.5 s after the customer stops talking, while the main model plans and calls tools. The opener is filtered: anything with digits, prices, questions or booking claims is dropped.
+- **Speech normalization:** spoken text is normalized for TTS ("82.81 EUR" → "82 euros 81", "689 km" → "689 kilometres", reservation numbers read digit by digit). Captions keep the raw text.
+- **Listen side by side** in the browser demo:
+  - `http://localhost:8000/?model=claude-haiku-5.5`
+  - `http://localhost:8000/?model=gpt-5.6`
+  - `http://localhost:8000/?model=claude-sonnet-5.5`
+  - Over the WebSocket API, the same switch is `hello{model, opener_model}`; over REST it's `POST /v1/sessions{model}`.
+- **Benchmark (scored):** `python scripts/voice_bench.py --runs 2 --models claude-haiku-5.5 gpt-5.6 claude-sonnet-5.5` writes `bench_results/voice_bench_*.md`. It reports time to the first real sentence, turn time, words per turn, correctness checks, and full transcripts.
+- **Rate limit:** the gateway key allows **60 requests/min, shared by the team**. A turn uses 2–4 requests. `LLM_RPM` paces the client, 429s are retried briefly, and `LLM_FALLBACK_MODELS` covers outages. Don't run the benchmark during the live demo.
+
 ## The demo (about 3 minutes)
 Start the server live, or use `cli.py`. In the CLI, `/advance <moment>` jumps the journey clock.
 

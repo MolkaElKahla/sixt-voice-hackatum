@@ -94,9 +94,13 @@ function send(obj) {
   if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj));
 }
 
+// A/B voice tests: open http://host:8000/?model=claude-haiku-5.5 (or gpt-5.6, gpt-5-mini@minimal, ...)
+const urlModel = new URLSearchParams(location.search).get("model");
+
 function sendHello(extra) {
   send({
     type: "hello",
+    ...(urlModel ? { model: urlModel } : {}),
     client_context: {
       locale: navigator.language,
       timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
