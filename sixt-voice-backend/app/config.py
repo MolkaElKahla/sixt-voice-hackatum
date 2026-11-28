@@ -24,6 +24,7 @@ class Config:
     llm_extra_headers: dict = field(default_factory=dict)
     llm_temperature: float = 0.4
     llm_fallback_models: list = field(default_factory=list)  # tried in order if the model errors
+    listener_model: str = ""  # fast model that extracts trip facts from partial speech ("" = opener_model)
     opener_model: str = ""  # fast model for the instant spoken acknowledgment, e.g. gpt-4.1-mini ("" = off)
     llm_rpm: int = 55  # client-side pacing under the gateway key limit (0 = off)
     llm_reasoning_effort: str = ""  # "" | minimal | low | medium | high (sent as reasoning_effort)
@@ -78,6 +79,7 @@ def load_config() -> Config:
         llm_fallback_models=[m.strip() for m in e("LLM_FALLBACK_MODELS", "").split(",") if m.strip()],
         llm_rpm=int(e("LLM_RPM", "55")),
         opener_model=e("OPENER_MODEL", ""),
+        listener_model=e("LISTENER_MODEL", ""),
         mcp_mode=e("MCP_MODE", "mock"),
         mcp_url=e("MCP_URL", ""),
         mcp_auth_token=e("MCP_AUTH_TOKEN", ""),

@@ -2,46 +2,88 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Sixt</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0a0a0b" />
+  <title>SIXT</title>
   <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body data-phase="asleep">
-  <header>
+  <div class="aurora" aria-hidden="true"></div>
+
+  <header class="topbar">
     <div class="brand">SIXT</div>
-    <p id="status-line">Tap the orb, or say Hey Sixt.</p>
+    <nav class="tabs" aria-label="Sections">
+      <a class="tab on" href="/">Book</a>
+      <a class="tab" href="/trip">My trip</a>
+    </nav>
     <p id="conn" class="conn">Connecting</p>
   </header>
 
   <main>
-    <section class="stage">
-      <button id="orb" type="button" aria-label="Talk to Sixt">
-        <span class="orb-core"></span>
-      </button>
-      <p id="you" class="you"></p>
-      <p id="caption" class="caption" aria-live="polite"></p>
-      <p id="hint" class="hint"></p>
-      <form id="composer">
-        <label for="utterance">Or type</label>
-        <input id="utterance" name="utterance" autocomplete="off" enterkeyhint="send"
-               placeholder="An SUV to Salzburg this Friday, ski weekend" />
-        <button type="submit">Send</button>
-      </form>
-    </section>
+    <div class="left">
+      <section class="stage glass">
+        <p id="status-line" class="eyebrow">Tap the orb, or say “Hey Sixt”</p>
 
-    <section class="ticket" aria-live="polite">
+        <div class="voice" data-phase-view>
+          <div class="wave" aria-hidden="true">
+            <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+          </div>
+          <button id="orb" type="button" aria-label="Talk to Sixt">
+            <span class="orb-core">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a3.5 3.5 0 0 0 3.5-3.5v-5a3.5 3.5 0 1 0-7 0v5A3.5 3.5 0 0 0 12 15Zm6-3.5a1 1 0 1 0-2 0 4 4 0 0 1-8 0 1 1 0 1 0-2 0 6 6 0 0 0 5 5.92V20H9.5a1 1 0 1 0 0 2h5a1 1 0 1 0 0-2H13v-2.58A6 6 0 0 0 18 11.5Z"/></svg>
+            </span>
+          </button>
+        </div>
+
+        <p id="you" class="you"></p>
+        <p id="caption" class="caption" aria-live="polite"></p>
+        <p id="hint" class="hint"></p>
+
+        <div id="chips" class="chips" aria-live="polite"></div>
+
+        <form id="composer">
+          <label for="utterance">Or type</label>
+          <input id="utterance" name="utterance" autocomplete="off" enterkeyhint="send"
+                 placeholder="A comfortable BMW to Florence this weekend, with my dog" />
+          <button type="submit" aria-label="Send">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.4 20.4 21 12 3.4 3.6 3.4 10l12 2-12 2z"/></svg>
+          </button>
+        </form>
+
+        <label class="language-picker" for="language">
+          <span>Voice language</span>
+          <select id="language" aria-label="Voice language">
+            <option value="en">English</option>
+            <option value="de">Deutsch</option>
+            <option value="fr">Français</option>
+          </select>
+        </label>
+      </section>
+
+      <section id="cars-wrap" class="cars-wrap" hidden>
+        <div class="section-head">
+          <h2>Picked for your trip</h2>
+          <p id="cars-sub"></p>
+        </div>
+        <div id="cars" class="cars"></div>
+      </section>
+    </div>
+
+    <aside class="ticket glass" aria-live="polite">
       <div class="ticket-top">
-        <h2>This trip</h2>
+        <h2>Your trip</h2>
         <p id="pill" class="pill">Waiting</p>
       </div>
       <div id="card-body" class="card-body">
         <p class="empty">Tell me where you're going. I'll fill this in as we talk.</p>
       </div>
-      <button id="confirm" type="button" disabled>Confirm</button>
-      <p class="fine">Nothing is booked until you tap Confirm.</p>
+      <button id="confirm" type="button" disabled>Confirm booking</button>
+      <p class="fine">Nothing is booked until you tap Confirm. Pay at pickup.</p>
       <button id="reset" type="button" class="ghost">New booking</button>
-    </section>
+    </aside>
   </main>
+
   <script src="/static/app.js"></script>
+  <script src="/static/ui.js"></script>
 </body>
 </html>

@@ -73,6 +73,30 @@ def test_language_detection_is_conservative_but_switches_real_sentences():
     assert detect_language("Ich möchte ein Auto mit Hund mieten", "fr") == "de"
 
 
+def test_default_prompt_does_not_invent_customer_name():
+    from app.models import TripState
+    from app.prompt import DEFAULT_PROFILE, build_system_prompt
+
+    prompt = build_system_prompt(TripState(), DEFAULT_PROFILE, {}, "Europe/Berlin")
+    assert "Alex" not in prompt
+    assert "Never call the customer by a name unless it was explicitly supplied" in prompt
+
+
+def test_restoring_legacy_demo_profile_drops_seeded_name():
+    from app.config import Config
+    from app.context import ContextService
+    from app.llm import ScriptedLLM
+    from app.orchestrator import VoiceSession
+    from app.sixt import MockSixtBackend
+
+    session = VoiceSession(ScriptedLLM(0), MockSixtBackend(), None, Config(context_mode="offline"),
+                           context=ContextService(live=False))
+    state = session.to_state()
+    state["profile"] = {**state["profile"], "name": "Alex"}
+    session.load_state(state)
+    assert "name" not in session.profile
+
+
 class TwoModelLLM:
     """Fast model answers instantly; main model is the scripted agent (slower)."""
 

@@ -69,8 +69,10 @@ def score(offer: Offer, trip: TripState, *, min_total: float, median_total: floa
             s += 5
         if offer.bags <= 2:
             s -= 15
-    if "sport" in comfort or "fun" in comfort:
+    if ("sport" in comfort or "fun" in comfort) and not trip.travellers.children:
         s += {"convertible": 20, "coupe": 20}.get(offer.bucket, 0)
+    if trip.travellers.children and offer.bucket in ("convertible", "coupe"):
+        s -= 60  # a baby seat / kids need a proper back seat and boot
     if "econom" in comfort or "cheap" in comfort or "budget" in comfort:
         s -= (offer.total - min_total) / max(min_total, 1) * 40
     cls = (trip.vehicle_class or "").lower()
@@ -117,7 +119,7 @@ def rank(offers: list[Offer], trip: TripState, *, snow: bool = False, top: int =
         sc, why = score(o, trip, min_total=min_total, median_total=median_total, snow=snow)
         scored.append((sc, o, why))
     scored.sort(key=lambda x: (-x[0], x[1].total))
-    wants_convertible = (trip.vehicle_class or "").lower() == "convertible"
+    wants_convertible = (trip.vehicle_class or "").lower() == "convertible" and not trip.travellers.children
     primary = [(sc, o, why) for sc, o, why in scored if wants_convertible or o.bucket != "convertible"]
     convertibles = sorted([o for o in brand_pool if o.bucket == "convertible"], key=lambda o: o.total)
     return {

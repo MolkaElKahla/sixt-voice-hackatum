@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="theme-color" content="#0a0a0b" />
+<title>SIXT · My trip</title>
+<link rel="stylesheet" href="/static/style.css" />
+<style>
+body{padding-bottom:96px}
+.wrap{max-width:520px;margin:0 auto;padding:20px 16px}
+.view{display:none}.view.on{display:block;animation:rise .35s ease both}
+h1{font-size:30px;letter-spacing:-.02em;margin:6px 0 4px}
+.lead{color:var(--muted);margin:0 0 18px}
+.card{padding:20px;margin-bottom:16px}
+.card h3{margin:0 0 12px;font-size:12px;letter-spacing:.16em;text-transform:uppercase;color:var(--muted);font-weight:700}
+.btn{display:block;width:100%;border:0;border-radius:18px;padding:17px;font:inherit;font-weight:800;font-size:16px;cursor:pointer;color:#fff;background:linear-gradient(180deg,var(--orange-hi),var(--orange));box-shadow:0 14px 34px rgba(255,95,0,.4);margin-top:14px}
+.btn.ghost{background:var(--glass);border:1px solid var(--line);box-shadow:none;color:var(--text)}
+.btn:disabled{opacity:.45;box-shadow:none}
+/* hero */
+.hero{display:flex;align-items:center;gap:14px}
+.hero .car-img{width:150px;height:96px;flex:none}
+.hero h2{margin:0;font-size:24px;letter-spacing:-.02em}.hero p{margin:3px 0 0;color:var(--muted);font-size:14px}
+.status{margin-left:auto}
+/* stepper */
+.stepper{display:flex;justify-content:space-between;position:relative;margin:20px 6px 6px}
+.stepper:before{content:"";position:absolute;left:18px;right:18px;top:14px;height:2px;background:var(--line)}
+.stepper .fill{position:absolute;left:18px;top:14px;height:2px;background:var(--orange);transition:width .5s;box-shadow:0 0 12px var(--orange)}
+.st{position:relative;text-align:center;font-size:12px;color:var(--muted);width:64px}
+.st i{display:grid;place-items:center;width:30px;height:30px;margin:0 auto 8px;border-radius:50%;background:#101013;border:2px solid var(--line);font-style:normal;font-size:13px;font-weight:800}
+.st.done i{background:var(--ok);border-color:var(--ok);color:#04200f}.st.cur i{border-color:var(--orange);color:var(--orange);box-shadow:0 0 0 5px rgba(255,95,0,.15)}
+.st.cur,.st.done{color:var(--text)}
+/* list rows */
+.li{display:flex;align-items:center;gap:14px;padding:14px 0;border-top:1px solid var(--line)}.li:first-child{border-top:0}
+.ico{width:40px;height:40px;border-radius:13px;display:grid;place-items:center;background:var(--glass-2);border:1px solid var(--line);font-size:19px;flex:none}
+.li b{display:block;font-size:15px}.li small{color:var(--muted);font-size:13px}.li .end{margin-left:auto;color:var(--muted)}
+.ring{width:34px;height:34px;border-radius:50%;background:conic-gradient(var(--ok) calc(var(--p,0)*1%),rgba(255,255,255,.1) 0);display:grid;place-items:center;margin-left:auto}.ring:after{content:"";width:24px;height:24px;border-radius:50%;background:#16161a}
+.ok{color:var(--ok);font-weight:800;margin-left:auto;font-size:18px}
+.li.active{margin:6px -10px;padding:14px 10px;border:1px solid var(--orange)!important;border-radius:18px;background:rgba(255,95,0,.08);box-shadow:0 0 24px rgba(255,95,0,.18)}
+.li.active small{color:var(--orange-hi)}
+.li.run .ico{animation:rise 1s infinite alternate}
+/* find car */
+.pbadge{display:inline-grid;place-items:center;width:46px;height:46px;border-radius:12px;background:#fff;color:#0a0a0b;font-weight:900;font-size:26px}
+.kv3{display:grid;grid-template-columns:repeat(3,1fr);margin-top:14px;border-top:1px solid var(--line);padding-top:14px;text-align:center}
+.kv3>div+div{border-left:1px solid var(--line)}.kv3 small{color:var(--muted);display:block;font-size:12px}.kv3 b{font-size:28px;letter-spacing:-.02em}.kv3 b.o{color:var(--orange)}
+.map{display:grid;grid-template-columns:repeat(8,1fr);gap:6px;margin-top:16px}
+.sp{aspect-ratio:1/1.5;border-radius:6px;border:1px solid var(--line);display:grid;place-items:center;font-size:10px;color:#6f6b65}.sp.t{background:rgba(255,255,255,.05)}
+.sp.me{background:var(--orange);color:#fff;font-weight:900;border-color:var(--orange);animation:glow 1.3s infinite}
+@keyframes glow{50%{box-shadow:0 0 0 6px rgba(255,95,0,.25)}}
+/* key */
+.keycar{display:grid;place-items:center;padding:10px 0 4px}.keycar svg{width:86%}
+.tiles{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.tile{padding:20px 12px;border-radius:22px;border:1px solid var(--line);background:var(--glass);color:var(--text);font:inherit;font-weight:700;cursor:pointer;text-align:center;display:grid;gap:10px;justify-items:center}
+.tile.main{background:linear-gradient(180deg,rgba(255,95,0,.3),rgba(255,95,0,.12));border-color:var(--orange);box-shadow:0 0 30px rgba(255,95,0,.25)}
+.tile .big{font-size:34px}
+.ripple{position:relative}.ripple.on:after,.ripple.on:before{content:"";position:absolute;inset:-6px;border-radius:50%;border:2px solid var(--orange);animation:rip 1.2s ease-out infinite}.ripple.on:before{animation-delay:.4s}
+@keyframes rip{from{transform:scale(.6);opacity:1}to{transform:scale(1.8);opacity:0}}
+/* bottom nav */
+.bnav{position:fixed;left:50%;bottom:calc(14px + env(safe-area-inset-bottom));transform:translateX(-50%);z-index:30;display:flex;gap:2px;padding:6px;border-radius:26px;background:rgba(18,18,22,.82);border:1px solid var(--line);backdrop-filter:blur(20px);box-shadow:0 20px 50px rgba(0,0,0,.6);width:min(92vw,480px)}
+.bnav button{flex:1;border:0;background:none;color:var(--muted);font:inherit;font-size:11px;font-weight:600;padding:9px 0;border-radius:20px;cursor:pointer}
+.bnav button i{display:block;font-style:normal;font-size:19px;margin-bottom:2px}.bnav button.on{background:var(--orange);color:#fff}
+/* overlays */
+.ov{position:fixed;inset:0;z-index:50;background:#000;display:none}.ov.on{display:block}
+.ov video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.ov .fb{position:absolute;inset:0;background:radial-gradient(circle at 50% 30%,#2b2b32,#050506)}
+.ov .shade{position:absolute;inset:0;background:linear-gradient(#000a,transparent 28%,transparent 62%,#000c);pointer-events:none}
+.close{position:absolute;top:calc(16px + env(safe-area-inset-top));right:16px;z-index:5;border:1px solid rgba(255,255,255,.25);background:rgba(0,0,0,.45);color:#fff;border-radius:999px;padding:9px 16px;font:inherit;font-weight:700;backdrop-filter:blur(8px)}
+.sign{position:absolute;top:calc(18px + env(safe-area-inset-top));left:50%;transform:translateX(-50%);z-index:3;display:flex;align-items:center;gap:14px;padding:12px 22px;border-radius:16px;background:rgba(0,0,0,.6);border:2px solid #fff3;backdrop-filter:blur(10px);font-weight:800;font-size:22px;white-space:nowrap}
+.sign span{background:var(--orange);border-radius:8px;padding:2px 10px}
+/* AR chevrons */
+.chev{position:absolute;left:50%;top:50%;width:min(70vw,420px);transform:translate(-50%,-50%) rotate(var(--rot,0deg));transition:transform .15s linear;filter:drop-shadow(0 10px 22px rgba(255,95,0,.6))}
+.chev svg{width:100%;display:block;overflow:visible}
+.chev .c{fill:none;stroke:var(--orange);stroke-width:26;stroke-linecap:round;stroke-linejoin:round;animation:ch 1.2s infinite;opacity:.25}
+.chev .c:nth-child(1){animation-delay:.4s}.chev .c:nth-child(2){animation-delay:.2s}
+@keyframes ch{0%{opacity:.15}40%{opacity:1}100%{opacity:.15}}
+.arrived .chev .c{opacity:1;animation:none;stroke:var(--ok)}
+.pillb{position:absolute;z-index:3;left:18px;bottom:calc(120px + env(safe-area-inset-bottom));padding:12px 18px;border-radius:18px;background:rgba(0,0,0,.6);border:1px solid #fff3;backdrop-filter:blur(10px);font-size:15px}
+.pillb b{font-size:26px;color:var(--orange)}
+.ctrl{position:absolute;z-index:3;left:0;right:0;bottom:calc(26px + env(safe-area-inset-bottom));display:flex;justify-content:center;align-items:center;gap:30px}
+.round{width:52px;height:52px;border-radius:50%;border:1px solid #fff3;background:rgba(0,0,0,.5);color:#fff;font-size:20px;backdrop-filter:blur(8px)}
+.shutter{width:72px;height:72px;border-radius:50%;border:4px solid #fff;background:transparent;padding:6px}.shutter:after{content:"";display:block;width:100%;height:100%;border-radius:50%;background:#fff}
+.say{position:absolute;z-index:3;left:0;right:0;top:calc(84px + env(safe-area-inset-top));text-align:center;font-size:22px;font-weight:800;text-shadow:0 2px 12px #000}
+/* handover frame */
+.brk{position:absolute;left:8%;right:8%;top:24%;height:36%;z-index:2;transition:.3s}
+.brk i{position:absolute;width:44px;height:44px;border:4px solid var(--orange);transition:.3s}.brk.ok i{border-color:var(--ok)}
+.brk i:nth-child(1){left:0;top:0;border-right:0;border-bottom:0;border-radius:14px 0 0 0}.brk i:nth-child(2){right:0;top:0;border-left:0;border-bottom:0;border-radius:0 14px 0 0}
+.brk i:nth-child(3){left:0;bottom:0;border-right:0;border-top:0;border-radius:0 0 0 14px}.brk i:nth-child(4){right:0;bottom:0;border-left:0;border-top:0;border-radius:0 0 14px 0}
+.scan{position:absolute;z-index:3;right:16px;bottom:calc(130px + env(safe-area-inset-bottom));padding:12px 16px;border-radius:16px;background:rgba(0,0,0,.65);border:1px solid #fff3;font-size:14px;backdrop-filter:blur(10px)}.scan b{color:var(--ok)}
+.pin{position:absolute;z-index:4;width:28px;height:28px;margin:-14px;border-radius:50%;background:#ff3b30;border:3px solid #fff;display:grid;place-items:center;font-size:12px;font-weight:800}
+.toast{position:fixed;top:78px;left:50%;transform:translateX(-50%);z-index:90;background:var(--orange);color:#fff;font-weight:700;padding:11px 20px;border-radius:999px;display:none;box-shadow:0 12px 30px rgba(255,95,0,.45)}
+/* agreement */
+#agree{position:fixed;inset:0;z-index:60;background:rgba(0,0,0,.7);backdrop-filter:blur(8px);display:none;align-items:flex-end}#agree.on{display:flex}
+.sheet{width:100%;max-width:520px;margin:0 auto;background:#121216;border:1px solid var(--line);border-radius:28px 28px 0 0;padding:22px 20px calc(22px + env(safe-area-inset-bottom))}
+.terms{height:150px;overflow:auto;background:rgba(255,255,255,.04);border-radius:14px;padding:14px;color:#cfcac2;font-size:13px;line-height:1.5}
+canvas#sig{width:100%;height:110px;background:rgba(255,255,255,.05);border:1px dashed #fff3;border-radius:14px;margin-top:12px;touch-action:none}
+</style>
+</head>
+<body>
+<div class="aurora"></div>
+<header class="topbar">
+  <div class="brand">SIXT</div>
+  <nav class="tabs"><a class="tab" href="/">Book</a><a class="tab on" href="/trip">My trip</a></nav>
+</header>
+<div class="toast" id="toast"></div>
+
+<div class="wrap">
+<!-- 1 TRIP -->
+<section class="view on" id="v-trip">
+  <h1>Your trip</h1><p class="lead" id="sub">Everything for your rental, in one place.</p>
+  <div class="card glass">
+    <div class="hero"><div class="car-img" id="heroCar"></div><div><h2 id="carName">BMW X3</h2><p id="carMeta">Automatic · SUV</p><p id="conf">Confirmation SX784592</p></div></div>
+    <div style="margin-top:12px"><span class="pill done status" id="pillStatus">Booked</span></div>
+    <div class="stepper"><div class="fill" id="fill"></div>
+      <div class="st" id="s0"><i>✓</i>Booked</div><div class="st" id="s1"><i>2</i>Check-in</div><div class="st" id="s2"><i>3</i>Pickup</div><div class="st" id="s3"><i>4</i>Return</div></div>
+  </div>
+  <div class="card glass">
+    <div class="li"><div class="ico">📍</div><div><b id="pickLoc">Munich Airport</b><small id="pickWhen">Fri · 10:00</small></div></div>
+    <div class="li"><div class="ico">🗺</div><div><b id="dest">Munich → Florence</b><small id="ret">Return Sun · 18:00</small></div></div>
+    <div class="li"><div class="ico">📄</div><div><b>Documents</b><small id="docsTxt">0 of 3 completed</small></div><div class="ring" id="docRing"></div></div>
+    <div class="li" data-go="check" style="cursor:pointer"><div class="ico">✅</div><div><b>Check-in</b><small id="ciTxt">Continue now</small></div><div class="end">›</div></div>
+  </div>
+  <p class="fine">Check-in, parking spot and key are simulated demo data. Vehicle, price and booking come from SIXT.</p>
+</section>
+
+<!-- 2 CHECK-IN -->
+<section class="view" id="v-check">
+  <h1>Check-in</h1><p class="lead">Complete your rental in minutes.</p>
+  <div class="card glass" id="ciList"></div>
+  <button class="btn" id="ciGo">Continue check-in</button>
+  <video id="camPrev" playsinline muted style="display:none;width:100%;border-radius:20px;margin-top:14px"></video>
+</section>
+
+<!-- 3 FIND -->
+<section class="view" id="v-find">
+  <h1>Your car is ready</h1><p class="lead">We've parked it for you.</p>
+  <div class="card glass">
+    <div style="display:flex;align-items:center;gap:14px"><span class="pbadge">P</span><div><b style="font-size:19px">Parking Garage</b><br><span style="color:var(--muted)">Terminal 2 · <span id="plate">M-SX 4821</span></span></div></div>
+    <div class="kv3"><div><small>Level</small><b>P3</b></div><div><small>Zone</small><b>B</b></div><div><small>Spot</small><b class="o">042</b></div></div>
+    <div class="map" id="map"></div>
+  </div>
+  <button class="btn" id="openAR">📷  Start AR navigation</button>
+  <button class="btn ghost" id="locBtn">📍  Share my location</button>
+  <p class="fine" id="locOut">Follow “Car Rental / Mietwagen” to the rental car park, level P3.</p>
+</section>
+
+<!-- 4 KEY -->
+<section class="view" id="v-key">
+  <h1 id="keyH">Unlock your car</h1><p class="lead">Use your digital key, or get the physical key at the SIXT counter.</p>
+  <div class="card glass keycar" id="keyCar"></div>
+  <div class="tiles">
+    <button class="tile main" id="unlock"><span class="big ripple" id="rip">📶</span><span id="unlockTxt">Unlock with Digital Key</span></button>
+    <button class="tile" id="phys"><span class="big">🗝</span>Find Physical Key</button>
+  </div>
+  <div class="card glass" id="physCard" style="display:none;margin-top:14px"><h3>Physical key</h3>
+    <div class="kv3" style="border:0;margin:0;padding:0"><div><small>Locker</small><b>K-12</b></div><div><small>PIN</small><b>4821</b></div><div><small>Where</small><b style="font-size:18px">P3 lifts</b></div></div></div>
+  <button class="btn ghost" id="lock" style="display:none">Lock vehicle</button>
+</section>
+
+<!-- 5 HANDOVER -->
+<section class="view" id="v-hand">
+  <h1>Vehicle inspection</h1><p class="lead">Let's check the car together. Scan around the vehicle for existing damage.</p>
+  <div class="card glass" id="handList"></div>
+  <button class="btn" id="startHand">📷  Start vehicle scan</button>
+</section>
+</div>
+
+<nav class="bnav" id="nav">
+  <button class="on" data-v="trip"><i>🏠</i>Trip</button><button data-v="check"><i>✅</i>Check-in</button><button data-v="find"><i>🅿️</i>Find car</button><button data-v="key"><i>🔑</i>Key</button><button data-v="hand"><i>🚗</i>Handover</button>
+</nav>
+
+<!-- agreement sheet -->
+<div id="agree"><div class="sheet"><h3 style="margin:0 0 10px">Rental agreement</h3>
+  <div class="terms" id="terms">By signing you confirm that you are the main driver, that you hold a valid driving licence, and that you accept the SIXT rental terms for this booking, including the deposit hold at pickup and the return conditions. The full agreement is also available at the counter.<br><br>Fuel policy: return with the same fuel level. Mileage and protection are as shown in your booking summary. Cross-border travel only with the cross-border option. Demo content.</div>
+  <canvas id="sig"></canvas><p class="fine" style="text-align:left">Sign above with your finger or mouse</p>
+  <button class="btn" id="signOk" disabled>Sign and accept</button><button class="btn ghost" id="signNo">Cancel</button></div></div>
+
+<!-- AR -->
+<div class="ov" id="ar">
+  <video id="arVideo" playsinline muted autoplay></video><div class="fb" id="arFb"></div><div class="shade"></div>
+  <button class="close" id="arClose">Close</button>
+  <div class="sign"><span>P3</span> Zone B <b>→</b></div>
+  <div class="say" id="arSay">Walk towards the arrow</div>
+  <div class="chev" id="chev"><svg viewBox="0 0 240 200"><path class="c" d="M30 150 L120 100 L210 150"/><path class="c" d="M30 100 L120 50 L210 100"/><path class="c" d="M30 50 L120 0 L210 50"/></svg></div>
+  <div class="pillb"><b id="arDist">140 m</b><br>to your car</div>
+  <div class="ctrl"><button class="round" id="arSim" title="Simulate walking">🚶</button><button class="shutter" id="arShot"></button><button class="round" id="arLight">🔦</button></div>
+</div>
+
+<!-- HANDOVER CAMERA -->
+<div class="ov" id="hand">
+  <video id="handVideo" playsinline muted autoplay></video><div class="fb" id="handFb"></div><div class="shade"></div>
+  <button class="close" id="handClose">Close</button>
+  <div class="say" id="handSay"></div>
+  <div class="brk" id="brk"><i></i><i></i><i></i><i></i></div><div id="pins"></div>
+  <div class="scan" id="scan">Scanning…<br><b id="scanRes"></b></div>
+  <div class="ctrl"><button class="round" id="handDmg" title="Mark damage">⚠️</button><button class="shutter" id="handNext"></button><button class="round" id="handSkip">✓</button></div>
+</div>
+
+<script>
+const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
+const B=JSON.parse(localStorage.getItem('sixt-booking')||'null');
+const D=B||{confirmation:'SX784592',offer:{title:'BMW X3',subtitle:'SUV',transmission:'automatic',bucket:'suv'},pickup_location:'Munich Airport',destination:'Florence',pickup_at:null,dropoff_at:null};
+const state=Object.assign({lic:0,id:0,agr:0,insp:0,unlock:0,hand:0},JSON.parse(localStorage.getItem('sixt-trip')||'{}'));
+const save=()=>localStorage.setItem('sixt-trip',JSON.stringify(state));
+const toast=t=>{const e=$('#toast');e.textContent=t;e.style.display='block';clearTimeout(toast.t);toast.t=setTimeout(()=>e.style.display='none',2300)};
+let audio;const say=t=>{try{audio&&audio.pause();audio=new Audio('/tts?lang=en&text='+encodeURIComponent(t));audio.play().catch(()=>{})}catch(e){}};
+const fmt=i=>{if(!i)return '';const d=new Date(i);return isNaN(d)?i:d.toLocaleString(undefined,{weekday:'short',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})};
+
+/* car silhouette */
+const S = {"sedan": ["M8 66 C8 56 14 52 26 50 L48 45 C58 34 68 29 84 28 L116 28 C132 28 144 36 152 46 L174 50 C186 52 192 57 192 66 Z", "M64 44 C70 36 78 33 88 33 L112 33 C124 34 132 40 138 45 Z"], "suv": ["M8 68 C8 56 14 52 26 50 L40 46 C46 32 56 26 72 26 L134 26 C146 26 154 32 160 44 L176 49 C188 51 192 57 192 68 Z", "M54 44 C58 34 64 31 74 31 L132 31 C140 32 145 38 150 44 Z"], "wagon": ["M8 68 C8 56 14 52 26 50 L42 46 C48 32 58 27 74 27 L150 27 C160 27 164 32 168 44 L180 48 C188 51 192 57 192 68 Z", "M56 44 C60 35 66 32 76 32 L148 32 C154 33 158 38 162 44 Z"], "convertible": ["M8 66 C8 57 14 53 26 51 L58 44 C66 40 74 38 84 38 L120 38 C130 38 138 42 146 47 L176 51 C188 53 192 58 192 66 Z", "M70 44 C76 40 82 39 90 39 L118 39 C124 40 130 43 136 46 Z"], "van": ["M8 68 L8 34 C8 29 11 26 16 26 L142 26 C150 26 154 28 158 34 L176 50 C188 52 192 58 192 68 Z", "M20 32 L140 32 L150 44 L20 44 Z"]};
+const carSvg=(b)=>{const key=/suv|crossover|x\d|ix/i.test(b)?'suv':/wagon|touring|estate/i.test(b)?'wagon':/convert|cabrio/i.test(b)?'convertible':/van|bus/i.test(b)?'van':'sedan';return `<svg viewBox="0 0 200 90" aria-hidden="true"><defs><linearGradient id="gcar" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4a4a54"/><stop offset=".55" stop-color="#25252b"/><stop offset="1" stop-color="#111114"/></linearGradient></defs><ellipse cx="100" cy="81" rx="84" ry="5" fill="#000" opacity=".55"/><path d="${S[key][0]}" fill="url(#gcar)" stroke="#5d5d68" stroke-width="1"/><path d="${S[key][1]}" fill="#0a0a0d" opacity=".9"/><path d="M12 60 L188 60" stroke="#ffffff" stroke-opacity=".08"/><circle cx="52" cy="68" r="12" fill="#08080a" stroke="#74747e" stroke-width="3.5"/><circle cx="52" cy="68" r="4" fill="#74747e"/><circle cx="150" cy="68" r="12" fill="#08080a" stroke="#74747e" stroke-width="3.5"/><circle cx="150" cy="68" r="4" fill="#74747e"/><rect x="178" y="52" width="13" height="4.5" rx="2.2" fill="#ff7a2a"/><rect x="9" y="52" width="8" height="4" rx="2" fill="#b02f00"/>
+    </svg>`};
+const body=(D.offer.body_style||D.offer.bucket||D.offer.subtitle||'');
+function img(el){el.innerHTML=D.offer.image_url?`<img alt="" style="width:100%;height:100%;object-fit:contain" src="${D.offer.image_url}">`:carSvg(body);const i=el.querySelector('img');if(i)i.onerror=()=>el.innerHTML=carSvg(body)}
+const carBox=`display:grid;place-items:center;border-radius:18px;background:radial-gradient(120px 70px at 50% 85%,rgba(255,95,0,.22),transparent 70%),linear-gradient(180deg,#17171b,#0d0d10);overflow:hidden`;
+$('#heroCar').setAttribute('style',carBox);img($('#heroCar'));$('#keyCar').innerHTML=carSvg(body);
+const name=(D.offer.title||'Your car').replace(/ or similar/i,'');
+$('#carName').textContent=name;$('#carMeta').textContent=[D.offer.transmission,D.offer.subtitle].filter(Boolean).join(' · ');
+$('#conf').textContent='Confirmation '+(D.confirmation||'pending');
+$('#pickLoc').textContent=D.pickup_location||'Pickup';$('#pickWhen').textContent=fmt(D.pickup_at)||'Pickup time to be confirmed';
+$('#dest').textContent=D.destination?`${D.pickup_location||'Pickup'} → ${D.destination}`:'Your rental';$('#ret').textContent=D.dropoff_at?'Return '+fmt(D.dropoff_at):'';
+$('#keyH').textContent='Unlock your '+name;
+if(!B)$('#sub').textContent='Demo booking shown. Confirm a booking on the Book tab to see your own here.';
+
+/* tabs */
+function show(v){$$('.view').forEach(x=>x.classList.toggle('on',x.id==='v-'+v));$$('#nav button').forEach(b=>b.classList.toggle('on',b.dataset.v===v));scrollTo(0,0)}
+$$('#nav button').forEach(b=>b.onclick=()=>show(b.dataset.v));$$('[data-go]').forEach(e=>e.onclick=()=>show(e.dataset.go));
+
+/* check-in */
+const STEPS=[['lic','Driving Licence','🪪','Scan your licence'],['id','Identity Verification','🙂','Selfie matched to your ID'],['agr','Rental Agreement','✍️','Sign now'],['insp','Vehicle Inspection','🚗','To be done at pickup']];
+function render(){
+  const n=['lic','id','agr'].filter(k=>state[k]).length,all=n===3;
+  $('#docRing').style.setProperty('--p',n/3*100);$('#docsTxt').textContent=`${n} of 3 completed`;$('#ciTxt').textContent=all?'Complete':'Continue now';
+  const cur=state.hand?3:all?2:1;
+  $$('.st').forEach((e,i)=>{e.classList.toggle('done',i<cur);e.classList.toggle('cur',i===cur);e.querySelector('i').textContent=i<cur?'✓':i+1});
+  $('#fill').style.width=`calc((100% - 36px) * ${cur/3})`;
+  $('#pillStatus').textContent=state.hand?'On trip':all?'Ready for pickup':'Booked';
+  const next=STEPS.find(([k])=>k!=='insp'&&!state[k]);
+  $('#ciList').innerHTML=STEPS.map(([k,t,ic,d])=>`<div class="li ${next&&next[0]===k?'active':''}" id="r-${k}"><div class="ico">${ic}</div><div><b>${t}</b><small>${state[k]?'Verified':d}</small></div>${state[k]?'<span class="ok">✓</span>':'<span class="end">›</span>'}</div>`).join('');
+  $('#ciGo').textContent=next?'Continue check-in':'Check-in complete ✓';$('#ciGo').disabled=!next;
+  $('#handList').innerHTML=['Identify the vehicle','Walk around: front, left, rear, right','Mark any damage','Confirm handover'].map((t,i)=>`<div class="li"><div class="ico">${state.hand?'✓':i+1}</div><div><b>${t}</b></div></div>`).join('');
+  $('#startHand').textContent=state.hand?'✓ Handover complete · scan again':'📷  Start vehicle scan';
+  $('#unlockTxt').textContent=state.unlock?'Unlocked':'Unlock with Digital Key';$('#lock').style.display=state.unlock?'block':'none';
+}
+async function cam(facing,ms){try{const s=await navigator.mediaDevices.getUserMedia({video:{facingMode:facing}});const v=$('#camPrev');v.srcObject=s;v.style.display='block';v.play();await new Promise(r=>setTimeout(r,ms));s.getTracks().forEach(t=>t.stop());v.style.display='none'}catch(e){await new Promise(r=>setTimeout(r,1100))}}
+async function runStep(k){
+  if(k==='agr')return openAgree();
+  const row=$('#r-'+k);row.classList.add('run');toast(k==='lic'?'Reading licence…':'Matching face to ID…');
+  await cam(k==='id'?'user':'environment',2200);state[k]=1;save();render();
+  if(['lic','id','agr'].every(x=>state[x]))say('Check in complete. Your car is ready. Open find my car to see where it is.');
+}
+$('#ciGo').onclick=()=>{const n=STEPS.find(([k])=>k!=='insp'&&!state[k]);if(n)runStep(n[0])};
+$('#ciList').addEventListener('click',e=>{const r=e.target.closest('.li');if(r&&!state[r.id.slice(2)]&&r.id!=='r-insp')runStep(r.id.slice(2))});
+
+/* signature */
+const cv=$('#sig'),cx=cv.getContext('2d');let drawing=false,inked=false;
+function openAgree(){$('#agree').classList.add('on');cv.width=cv.clientWidth*2;cv.height=cv.clientHeight*2;cx.scale(2,2);cx.clearRect(0,0,cv.width,cv.height);cx.strokeStyle='#ff8a3d';cx.lineWidth=2.4;cx.lineCap='round';inked=false;$('#signOk').disabled=true}
+const pt=e=>{const r=cv.getBoundingClientRect();return[e.clientX-r.left,e.clientY-r.top]};
+cv.onpointerdown=e=>{drawing=true;cv.setPointerCapture(e.pointerId);cx.beginPath();cx.moveTo(...pt(e))};
+cv.onpointermove=e=>{if(!drawing)return;cx.lineTo(...pt(e));cx.stroke();if(!inked){inked=true;$('#signOk').disabled=false}};
+cv.onpointerup=()=>drawing=false;
+$('#signNo').onclick=()=>$('#agree').classList.remove('on');
+$('#signOk').onclick=()=>{state.agr=1;save();$('#agree').classList.remove('on');render();toast('✓ Agreement signed');};
+
+/* find car */
+$('#map').innerHTML=Array.from({length:24},(_,i)=>{const n=33+i;return`<div class="sp ${n===42?'me':'t'}">${n===42?'42 🚗':n}</div>`}).join('');
+$('#locBtn').onclick=()=>navigator.geolocation?.getCurrentPosition(p=>{$('#locOut').textContent=`You: ${p.coords.latitude.toFixed(5)}, ${p.coords.longitude.toFixed(5)} (±${Math.round(p.coords.accuracy)} m). Car: P3, zone B, spot 042.`},()=>{$('#locOut').textContent='Location unavailable. Use the garage map above.'});
+
+/* key */
+function setKey(u){state.unlock=u;save();$('#rip').classList.toggle('on',false);render();if(u){navigator.vibrate?.(200);toast('🔓 Unlocked · lights flash');say('Unlocked. Have a great trip.')}}
+$('#unlock').onclick=()=>{if(state.unlock)return;$('#rip').classList.add('on');$('#unlockTxt').textContent='Connecting…';setTimeout(()=>setKey(1),1500)};
+$('#lock').onclick=()=>{setKey(0);toast('🔒 Locked')};
+$('#phys').onclick=()=>$('#physCard').style.display='block';
+
+/* AR navigation */
+let arStream,heading=null,dist=140,simT,walking=false,arrived=false;const bearing=40;
+async function openAR(){
+  $('#ar').classList.add('on');dist=140;arrived=false;$('#ar').classList.remove('arrived');
+  try{arStream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}},audio:false});$('#arVideo').srcObject=arStream;$('#arFb').style.display='none'}catch(e){$('#arFb').style.display='block';$('#arSay').textContent='Camera unavailable — demo view'}
+  try{if(window.DeviceOrientationEvent&&DeviceOrientationEvent.requestPermission)await DeviceOrientationEvent.requestPermission()}catch(e){}
+  addEventListener('deviceorientationabsolute',ori,true);addEventListener('deviceorientation',ori,true);
+  say('Follow the orange arrow to your car. Level P3, zone B, spot 42.');tick();
+}
+function ori(e){const h=e.webkitCompassHeading??(e.alpha!=null?360-e.alpha:null);if(h!=null)heading=h}
+function tick(){clearInterval(simT);let t=0;simT=setInterval(()=>{t++;if(walking&&dist>0)dist=Math.max(0,dist-1.3);
+  const h=heading!=null?heading:Math.sin(t/25)*18,rel=((bearing-h)%360+540)%360-180;
+  arrived=dist<6;$('#ar').classList.toggle('arrived',arrived);
+  $('#chev').style.setProperty('--rot',(arrived?0:rel)+'deg');$('#arDist').textContent=arrived?'Here':Math.round(dist)+' m';
+  $('#arSay').textContent=arrived?'Your car is right here ✓':Math.abs(rel)<20?'Straight ahead':rel>0?'Turn right':'Turn left';
+  if(arrived&&!tick.said){tick.said=1;say('You have arrived. Your car is right here. Tap unlock.')}},100)}
+function closeAR(){clearInterval(simT);tick.said=0;walking=false;arStream?.getTracks().forEach(t=>t.stop());$('#ar').classList.remove('on');removeEventListener('deviceorientation',ori,true);removeEventListener('deviceorientationabsolute',ori,true)}
+$('#openAR').onclick=openAR;$('#arClose').onclick=closeAR;$('#arSim').onclick=()=>{walking=!walking;toast(walking?'Walking…':'Paused')};
+$('#arShot').onclick=()=>{if(arrived){closeAR();show('key')}else toast('Keep walking to the car')};
+
+/* handover */
+const HS=[['Point the camera at the number plate','Plate '+'M-SX 4821'],['Show the FRONT of the car','Front'],['Show the LEFT side','Left side'],['Show the REAR','Rear'],['Show the RIGHT side','Right side'],['Everything correct? Tap to confirm','Ready']];
+let hi=0,hs,dmg=0;
+async function openHand(){$('#hand').classList.add('on');hi=0;dmg=0;$('#pins').innerHTML='';
+  try{hs=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}},audio:false});$('#handVideo').srcObject=hs;$('#handFb').style.display='none'}catch(e){$('#handFb').style.display='block'}
+  stepHand()}
+function stepHand(){const s=HS[hi],last=hi===HS.length-1;$('#handSay').textContent=s[0];say(s[0]);$('#brk').classList.remove('ok');$('#scanRes').textContent='';$('#scan').firstChild.textContent='Scanning…';$('#brk').style.display=last?'none':'block';$('#handNext').disabled=true;
+  setTimeout(()=>{$('#brk').classList.add('ok');$('#scan').firstChild.textContent=s[1]+' ';$('#scanRes').textContent=dmg?`${dmg} marked`:'No damage detected ✓';$('#handNext').disabled=false},last?300:1500)}
+$('#handNext').onclick=()=>{if(hi<HS.length-1){hi++;stepHand()}else{state.hand=1;state.insp=1;save();closeHand();render();toast('✓ Handover complete'+(dmg?` · ${dmg} damage noted`:''));say('Handover complete. Drive safely.')}};
+$('#handSkip').onclick=()=>$('#handNext').click();
+$('#handDmg').onclick=()=>toast('Tap the photo where the damage is');
+$('#hand').addEventListener('click',e=>{if(e.target.closest('button')||hi<1||hi>4)return;dmg++;const p=document.createElement('div');p.className='pin';p.textContent=dmg;p.style.left=e.clientX+'px';p.style.top=e.clientY+'px';$('#pins').appendChild(p);$('#scanRes').textContent=dmg+' marked';toast('Damage #'+dmg+' recorded')});
+function closeHand(){hs?.getTracks().forEach(t=>t.stop());$('#hand').classList.remove('on')}
+$('#startHand').onclick=openHand;$('#handClose').onclick=closeHand;
+
+render();
+if(location.hash)show(location.hash.slice(1));
+</script>
+</body>
+</html>

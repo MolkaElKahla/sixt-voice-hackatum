@@ -26,6 +26,7 @@ const cardBody = document.getElementById("card-body");
 const pill = document.getElementById("pill");
 const confirmBtn = document.getElementById("confirm");
 const resetBtn = document.getElementById("reset");
+const languageSelect = document.getElementById("language");
 
 const PHASE_COPY = {
   asleep: "Tap the orb, or say Hey Sixt.",
@@ -47,12 +48,32 @@ let expectedSeq = 0;
 let speechBuf = new Map();
 let playTurn = null;
 let playing = false;
+let currentAudio = null;
+const audioBuf = new Map(); // seq -> Promise<objectURL|null>: sentences are synthesised in parallel, played in order
+function fetchAudio(text) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 3200);
+  return fetch(`/tts?lang=${conversationLanguage}&text=${encodeURIComponent(text)}`, { signal: ctl.signal })
+    .then((r) => (r.ok ? r.blob() : null))
+    .then((b) => (b && b.size ? URL.createObjectURL(b) : null))
+    .catch(() => null)
+    .finally(() => clearTimeout(timer));
+}
 let awaitingListen = false;
 let lastPartial = "";
+let lastFinalTranscript = "";
+let lastFinalAt = 0;
 let partialTimer = null;
 let micOn = false;
 let rec = null;
 let voice = null;
+let conversationLanguage = ["en", "de", "fr"].includes(localStorage.getItem("sixt-language"))
+  ? localStorage.getItem("sixt-language") : "en";
+let ttsLocale = { en: "en-US", de: "de-DE", fr: "fr-FR" }[conversationLanguage];
+let bookingOptions = null;
+let bookingSummary = null;
+let selectedOffer = null;
+let configurationPending = false;
 
 function norm(s) {
   return (s || "").toLowerCase().replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
@@ -101,12 +122,39 @@ function sendHello(extra) {
   send({
     type: "hello",
     ...(urlModel ? { model: urlModel } : {}),
+    conversation_language: conversationLanguage,
+    stt_locale: { en: "en-US", de: "de-DE", fr: "fr-FR" }[conversationLanguage],
+    tts_locale: { en: "en-US", de: "de-DE", fr: "fr-FR" }[conversationLanguage],
     client_context: {
-      locale: navigator.language,
+      device_locale: navigator.language,
       timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       ...extra,
     },
   });
+}
+
+function setConversationLanguage(language, notifyServer = true) {
+  if (!["en", "de", "fr"].includes(language)) return;
+  const changed = language !== conversationLanguage;
+  conversationLanguage = language;
+  ttsLocale = { en: "en-US", de: "de-DE", fr: "fr-FR" }[language];
+  localStorage.setItem("sixt-language", language);
+  languageSelect.value = language;
+  pickVoice();
+  if (rec) {
+    rec.lang = ttsLocale;
+    if (changed && micOn) {
+      try { rec.stop(); } catch (_) { /* recognition may already be stopping */ }
+    }
+  }
+  if (notifyServer) {
+    send({
+      type: "set_language",
+      conversation_language: language,
+      stt_locale: ttsLocale,
+      tts_locale: ttsLocale,
+    });
+  }
 }
 
 function connect() {
@@ -155,12 +203,14 @@ async function reverseCity(lat, lon) {
 
 function cancelPlayback() {
   speechBuf.clear();
+  audioBuf.clear();
   expectedSeq = 0;
   playing = false;
   window.speechSynthesis.cancel();
+  if (currentAudio) { try { currentAudio.audio && currentAudio.audio.pause(); } catch (_) {} currentAudio = null; }
 }
 
-function submitUtterance(raw) {
+function submitUtterance(raw, alts = []) {
   const text = (raw || "").trim();
   if (!text) return;
   sessionActive = true;
@@ -172,7 +222,7 @@ function submitUtterance(raw) {
   youEl.textContent = text;
   setHint("");
   setPhase("thinking");
-  send({ type: "user_text", text });
+  send({ type: "user_text", text, alternatives: alts.filter((a) => a && a.trim() !== text).slice(0, 3) });
 }
 
 function beginBarge() {
@@ -207,9 +257,14 @@ function onInterim(raw) {
   }
 }
 
-function onFinal(raw) {
+function onFinal(raw, alts = []) {
   const text = (raw || "").trim();
   if (!text || isEcho(text)) return;
+  const normalized = norm(text);
+  const now = Date.now();
+  if (normalized === lastFinalTranscript && now - lastFinalAt < 1800) return;
+  lastFinalTranscript = normalized;
+  lastFinalAt = now;
   const woke = WAKE.test(text);
   const command = stripWake(text);
   if (!sessionActive && !armedByTap && !woke) return;
@@ -221,7 +276,7 @@ function onFinal(raw) {
     return;
   }
   if (phase === "speaking" || phase === "thinking") beginBarge();
-  submitUtterance(command || text);
+  submitUtterance(command || text, alts);
 }
 
 function ensureMic() {
@@ -234,17 +289,22 @@ function ensureMic() {
   rec = new Rec();
   rec.continuous = true;
   rec.interimResults = true;
-  rec.lang = navigator.language || "en-US";
+  rec.maxAlternatives = 4;
+  rec.lang = { en: "en-US", de: "de-DE", fr: "fr-FR" }[conversationLanguage];
   rec.onresult = (event) => {
     let interim = "";
     let finalText = "";
+    let alts = [];
     for (let i = event.resultIndex; i < event.results.length; i++) {
       const piece = event.results[i][0].transcript;
-      if (event.results[i].isFinal) finalText += piece;
+      if (event.results[i].isFinal) {
+        finalText += piece;
+        for (let j = 1; j < event.results[i].length; j++) alts.push(event.results[i][j].transcript);
+      }
       else interim += piece;
     }
     if (interim) onInterim(interim);
-    if (finalText) onFinal(finalText);
+    if (finalText) onFinal(finalText, alts);
   };
   rec.onerror = (event) => {
     if (event.error === "not-allowed" || event.error === "service-not-allowed") {
@@ -264,10 +324,17 @@ function ensureMic() {
   }
 }
 
-function pickVoice() {
+function pickVoice(language = conversationLanguage, locale = ttsLocale) {
   const voices = window.speechSynthesis.getVoices();
-  voice = voices.find((v) => /en-GB/i.test(v.lang) && /natural|samantha|google/i.test(v.name))
-    || voices.find((v) => /^en/i.test(v.lang))
+  const candidates = {
+    en: ["en-US", "en-GB", "en-AU"],
+    de: ["de-DE", "de-AT", "de-CH"],
+    fr: ["fr-FR", "fr-CA"],
+  }[language] || ["en-US"];
+  const ordered = [locale, ...candidates].filter((v, i, all) => all.indexOf(v) === i);
+  voice = ordered.map((tag) => voices.find((v) => v.lang.toLowerCase() === tag.toLowerCase()))
+    .find(Boolean)
+    || voices.find((v) => v.lang.toLowerCase().startsWith(language + "-"))
     || null;
 }
 
@@ -286,20 +353,36 @@ function pump() {
     }
     return;
   }
-  const text = speechBuf.get(expectedSeq);
-  speechBuf.delete(expectedSeq);
+  const seq = expectedSeq;
+  const text = speechBuf.get(seq);
+  const pending = audioBuf.get(seq) || fetchAudio(text);
+  speechBuf.delete(seq);
+  audioBuf.delete(seq);
   expectedSeq += 1;
   playing = true;
   setPhase("speaking");
   appendCaption(text);
-  const utter = new SpeechSynthesisUtterance(text);
-  utter.rate = 1.02;
-  if (voice) utter.voice = voice;
-  utter.onend = utter.onerror = () => {
-    playing = false;
-    pump();
+  const token = {};
+  currentAudio = token;
+  const done = () => { if (currentAudio === token) currentAudio = null; playing = false; pump(); };
+  const fallback = () => {
+    if (currentAudio !== token) return;
+    const utter = new SpeechSynthesisUtterance(text);
+    utter.rate = 1.02;
+    utter.lang = ttsLocale;
+    if (voice) utter.voice = voice;
+    utter.onend = utter.onerror = done;
+    window.speechSynthesis.speak(utter);
   };
-  window.speechSynthesis.speak(utter);
+  pending.then((url) => {
+    if (currentAudio !== token) return; // cancelled meanwhile
+    if (!url) return fallback();
+    const audio = new Audio(url);
+    token.audio = audio;
+    audio.onended = () => { URL.revokeObjectURL(url); done(); };
+    audio.onerror = fallback;
+    audio.play().catch(fallback);
+  });
 }
 
 function enqueueSpeech(ev) {
@@ -307,9 +390,11 @@ function enqueueSpeech(ev) {
     playTurn = ev.turn_id;
     expectedSeq = 0;
     speechBuf.clear();
+    audioBuf.clear();
     captionParts = [];
   }
   speechBuf.set(ev.seq, ev.text);
+  audioBuf.set(ev.seq, fetchAudio(ev.text));
   pump();
 }
 
@@ -331,6 +416,141 @@ function row(label, value) {
   v.textContent = value;
   line.append(k, v);
   return line;
+}
+
+function formatMoney(value, currency = "EUR") {
+  if (value == null || !Number.isFinite(Number(value))) return "Price unavailable";
+  return new Intl.NumberFormat(
+    { en: "en-GB", de: "de-DE", fr: "fr-FR" }[conversationLanguage],
+    { style: "currency", currency },
+  ).format(Number(value));
+}
+
+function optionPrice(option) {
+  if (option.price_label) return option.price_label;
+  if (option.amount == null) return option.cost_for_rental == null ? "Price unavailable" : formatMoney(option.cost_for_rental);
+  return `${formatMoney(option.amount, option.currency)}${option.unit === "per_day" ? " / day" : " once"}`;
+}
+
+function sectionTitle(text) {
+  const title = document.createElement("h3");
+  title.className = "review-heading";
+  title.textContent = text;
+  cardBody.append(title);
+}
+
+function appendSelect(label, options, selected, onChange) {
+  const wrap = document.createElement("label");
+  wrap.className = "review-control";
+  const title = document.createElement("span");
+  title.textContent = label;
+  const select = document.createElement("select");
+  select.disabled = configurationPending || draft.status === "confirmed";
+  for (const item of options) {
+    const option = document.createElement("option");
+    option.value = item.value;
+    option.textContent = item.label;
+    option.selected = item.value === selected;
+    select.append(option);
+  }
+  select.addEventListener("change", () => onChange(select.value));
+  wrap.append(title, select);
+  cardBody.append(wrap);
+}
+
+function renderBookingReview() {
+  if (!bookingOptions) return;
+  sectionTitle(bookingSummary ? "Review and edit before confirming" : "Choose options");
+
+  const days = Number(bookingOptions.days || selectedOffer?.days || 0);
+  const baseTotal = Number(bookingOptions.total ?? selectedOffer?.total);
+  const perDay = selectedOffer?.per_day != null
+    ? Number(selectedOffer.per_day)
+    : (days > 0 && Number.isFinite(baseTotal) ? baseTotal / days : null);
+  cardBody.append(row("Vehicle price per day", perDay == null
+    ? "Price unavailable" : `${formatMoney(perDay, bookingOptions.currency)} / day`));
+  if (days) cardBody.append(row("Rental length", `${days} ${days === 1 ? "day" : "days"}`));
+  if (Number.isFinite(baseTotal)) cardBody.append(row("Vehicle rental", formatMoney(baseTotal, bookingOptions.currency)));
+
+  const summaryMileage = bookingSummary?.mileage;
+  const mileage = bookingOptions.mileage || [];
+  if (mileage.length) {
+    const current = mileage.find((item) => item.name === summaryMileage || item.code === summaryMileage)
+      || mileage.find((item) => item.selected) || mileage[0];
+    appendSelect("Mileage", mileage.map((item) => ({
+      value: item.code,
+      label: `${item.name} · ${optionPrice(item)}`,
+    })), current.code, (code) => configureSelection({ mileage: code }));
+  }
+
+  const protection = bookingOptions.protection || [];
+  if (protection.length) {
+    const current = protection.find((item) => item.name === bookingSummary?.protection || item.code === bookingSummary?.protection)
+      || protection.find((item) => item.selected) || protection.find((item) => (item.amount || 0) === 0)
+      || protection[0];
+    appendSelect("Protection", protection.map((item) => ({
+      value: item.code,
+      label: `${item.name} · ${optionPrice(item)}`,
+    })), current.code, (code) => configureSelection({ protection: code }));
+  }
+
+  const addons = bookingOptions.addons || [];
+  if (addons.length) {
+    sectionTitle("Add-ons");
+    const savedAddons = draft.booking_config?.addons || {};
+    for (const item of addons) {
+      const selected = bookingSummary
+        ? (bookingSummary.add_ons || []).includes(item.name)
+        : (Object.hasOwn(savedAddons, item.name) || item.selected === true);
+      const wrap = document.createElement("label");
+      wrap.className = "addon-choice";
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.checked = selected;
+      checkbox.disabled = configurationPending || draft.status === "confirmed";
+      const text = document.createElement("span");
+      text.textContent = `${item.name} · ${optionPrice(item)}`;
+      checkbox.addEventListener("change", () => configureSelection());
+      wrap.append(checkbox, text);
+      cardBody.append(wrap);
+    }
+  }
+
+  if (bookingSummary) {
+    sectionTitle("Price breakdown");
+    for (const line of bookingSummary.lines || []) {
+      cardBody.append(row(line.label || "Rental item",
+        line.amount == null ? "Price unavailable" : formatMoney(line.amount, bookingSummary.currency)));
+    }
+    cardBody.append(row("Total due at pickup", bookingSummary.total_display));
+    const note = document.createElement("p");
+    note.className = "review-note";
+    note.textContent = "Options remain editable until you confirm.";
+    cardBody.append(note);
+  }
+}
+
+function configureSelection(overrides = {}) {
+  if (!bookingOptions || draft.status === "confirmed") return;
+  const controls = [...cardBody.querySelectorAll(".addon-choice")];
+  const addons = (bookingOptions.addons || []).filter((_, index) => controls[index]?.querySelector("input")?.checked)
+    .map((item) => item.name);
+  const removeAddons = (bookingOptions.addons || []).filter((_, index) => !controls[index]?.querySelector("input")?.checked)
+    .map((item) => item.name);
+  const mileageSelect = [...cardBody.querySelectorAll(".review-control")].find((item) => item.querySelector("span")?.textContent === "Mileage")?.querySelector("select");
+  const protectionSelect = [...cardBody.querySelectorAll(".review-control")].find((item) => item.querySelector("span")?.textContent === "Protection")?.querySelector("select");
+  configurationPending = true;
+  confirmBtn.disabled = true;
+  setHint("Updating your options and total…");
+  send({
+    type: "configure_booking",
+    mileage: overrides.mileage || mileageSelect?.value,
+    protection: overrides.protection || protectionSelect?.value,
+    addons,
+    remove_addons: removeAddons,
+    user_requested: true,
+  });
+  renderDraft(draft);
 }
 
 const PILL = {
@@ -377,12 +597,13 @@ function renderDraft(d) {
   } else {
     lines.forEach(([k, v]) => cardBody.append(row(k, v)));
   }
+  renderBookingReview();
 
-  const ready = status === "awaiting_confirmation";
+  const ready = status === "awaiting_confirmation" && !!bookingSummary && !configurationPending;
   confirmBtn.disabled = !ready;
   confirmBtn.textContent = status === "confirmed"
     ? (d.confirmation_number || "Booked")
-    : "Confirm";
+    : "Confirm booking";
 }
 
 function onEvent(ev) {
@@ -392,13 +613,42 @@ function onEvent(ev) {
   }
   switch (ev.type) {
     case "ready":
+      setConversationLanguage(ev.conversation_language || conversationLanguage, false);
+      draft = ev.draft || {};
+      renderDraft(draft);
+      break;
     case "draft":
       draft = ev.draft || {};
       renderDraft(draft);
       break;
+    case "trip":
+      if (ev.trip) {
+        draft = ev.trip;
+        selectedOffer = ev.trip.selected_offer || selectedOffer;
+        renderDraft(draft);
+      }
+      break;
+    case "booking_options":
+      bookingOptions = ev.options || null;
+      bookingSummary = null;
+      configurationPending = false;
+      renderDraft(draft);
+      break;
+    case "booking_summary":
+      bookingSummary = ev.summary || null;
+      configurationPending = false;
+      setHint("");
+      renderDraft(draft);
+      break;
+    case "language":
+      setConversationLanguage(ev.conversation_language || "en", false);
+      break;
     case "assistant_delta":
       break;
     case "speech":
+      setConversationLanguage(ev.conversation_language || conversationLanguage, false);
+      ttsLocale = ev.tts_locale || ttsLocale;
+      pickVoice(conversationLanguage, ttsLocale);
       enqueueSpeech(ev);
       break;
     case "tool_call":
@@ -416,11 +666,14 @@ function onEvent(ev) {
       setPhase("listening");
       break;
     case "confirmed":
+      configurationPending = false;
       draft = { ...draft, status: "confirmed", confirmation_number: ev.confirmation_number };
       renderDraft(draft);
       setHint("You're booked.");
       break;
     case "error":
+      configurationPending = false;
+      renderDraft(draft);
       setHint(ev.message || "Something went wrong.");
       break;
     default:
@@ -463,10 +716,16 @@ resetBtn.addEventListener("click", () => {
   setHint("");
   setPhase("asleep");
   draft = {};
+  bookingOptions = null;
+  bookingSummary = null;
+  selectedOffer = null;
+  configurationPending = false;
   renderDraft(draft);
 });
 
+languageSelect.value = conversationLanguage;
+languageSelect.addEventListener("change", () => setConversationLanguage(languageSelect.value));
 window.speechSynthesis.onvoiceschanged = pickVoice;
-pickVoice();
+pickVoice(conversationLanguage, ttsLocale);
 renderDraft({});
 connect();

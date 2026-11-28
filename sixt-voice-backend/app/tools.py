@@ -16,6 +16,7 @@ import asyncio
 import json
 import logging
 import random
+import re
 from datetime import datetime
 from typing import Awaitable, Callable, Optional
 
@@ -125,6 +126,13 @@ ADDON_ALIASES = {
 }
 
 
+AFFIRM = re.compile(r"\b(yes|yeah|yep|sure|ok|okay|please|do it|go ahead|add (it|that|them|those)|sounds good|"
+                    r"perfect|let's do it|that works|ja|gerne|oui|d'accord)\b", re.I)
+PICK = re.compile(r"\b(take|book|go with|choose|pick|select|reserve|i'll have|that one|this one|yes|yeah|yep|sure|ok|"
+                  r"okay|sounds good|perfect|let's do it|do it|nehm|prends|je prends)\b", re.I)
+GENERIC_WORDS = {"with", "from", "extra", "package", "rental", "plan", "protection", "option", "driver", "service"}
+
+
 class ToolRuntime:
     def __init__(self, trip: TripState, backend, context: ContextService, profile: dict, cfg=None,
                  client_context: Callable[[], dict] | None = None,
@@ -138,6 +146,12 @@ class ToolRuntime:
         self._offer_ids: set[str] = set()  # legacy name used by reset()
         self._locations: dict[str, Location] = {}
         self._bg: dict[str, asyncio.Task] = {}
+        self._implied_off: set = set()
+        self.turn_no = 0
+        self.user_text = ""
+        self.ui_call = False  # True while applying an explicit selection from the app's UI
+        self.strict = bool(cfg and getattr(cfg, "llm_mode", "mock") == "openai")  # code-level guards for a real LLM
+        self._search_turn: dict[str, int] = {}
         self.station: Optional[Location] = None
         self.return_station: Optional[Location] = None
         self.ranked: Optional[dict] = None
@@ -216,6 +230,7 @@ class ToolRuntime:
         return asyncio.shield(t)
 
     def reset(self) -> None:
+        self._implied_off = set()
         for t in self._bg.values():
             if not t.done():
                 t.cancel()
@@ -307,6 +322,9 @@ class ToolRuntime:
             self.options, self.summary = None, None
         started = self.prefetch()
         out = {**res, "missing": self.trip.missing(), "working_on": started, "trip": self.trip.draft_view()}
+        if (fields.get("reject_recommendations") or fields.get("accept_recommendations"))                 and self.trip.status == "quoted" and self.options:
+            out["next"] = ("Now call configure_booking (with only what they accepted, nothing for declined items) so the "
+                           "price summary appears. Do NOT ask 'ready to finalise?'. Say one short natural line, then the total.")
         if set(res["changed"]) & SEARCH_AFFECTING and self.ranked:
             out["note"] = "search criteria changed; results will refresh"
         return out
@@ -325,6 +343,7 @@ class ToolRuntime:
         self.ranked = res["ranked"]
         if key != getattr(self, "_shown_search", None):
             self._shown_search = key
+            self._search_turn[key] = self.turn_no
             shown = res["ranked"]["primary"] + res["ranked"]["convertibles"]
             self._ui({"type": "offers", "station": self.station.model_dump(), "rental_days": res["days"],
                       "offers": [self._offers[o["offer_id"]].model_dump() | {"reasons": o.get("reasons", [])}
@@ -364,12 +383,17 @@ class ToolRuntime:
                                                     self.trip.selected_offer))
         self._ui({"type": "recommendations", "recommendations": recs})
         return {"recommendations": recommender.compact(recs),
-                "rule": "Mention at most two, the most relevant first, each with its cost. Never re-raise declined ones."}
+                "rule": "Mention at most ONE, the most relevant, with its cost, in plain friendly words. Never re-raise declined ones."}
 
     async def _t_select_vehicle(self, offer_id, mileage=None, protection=None, addons=None, **_):
         offer = self._offers.get(offer_id)
         if offer is None:
             return {"error": "offer_id is not from the latest search; call search_vehicles first"}
+        if self.strict and not self.ui_call and self._search_turn.get(self._search_key()) == self.turn_no \
+                and not PICK.search(self.user_text):
+            self._guard("no_premature_selection", "blocked select_vehicle in the turn the car was first recommended")
+            return {"error": "Do not pick a car yet. Recommend it in words now and wait for the customer's yes; "
+                             "call select_vehicle in a later turn once they agree."}
         if self.trip.status == "confirmed":
             return {"error": "booking already confirmed"}
         t = self.trip
@@ -387,11 +411,11 @@ class ToolRuntime:
             t.refresh_stage()
             await self.audit("select_vehicle", {"offer_id": offer_id}, {"booking_id": self.options.booking_id,
                                                                        "total": t.quote["total"]})
-        if mileage or protection or addons:
+        self._ui({"type": "booking_options", "options": self.options.model_dump()})
+        if mileage or protection or addons or self._implied_addons():
             return await self._t_configure_booking(mileage=mileage, protection=protection, addons=addons)
         ctx = self.last_context or await self._context_now()
         recs = self._remember(recommender.recommend(t, self.ranked, ctx, self.options, t.selected_offer))
-        self._ui({"type": "booking_options", "options": self.options.model_dump()})
         self._ui({"type": "recommendations", "recommendations": recs})
         o = self.options
         return {"booking_id": o.booking_id, "vehicle": t.selected_offer, "total_so_far": o.total,
@@ -400,7 +424,7 @@ class ToolRuntime:
                 "protection_packages": [p.compact() for p in o.protection],
                 "extras": [a.compact() for a in o.addons],
                 "recommendations": recommender.compact(recs),
-                "next": ("Tell the customer the car is held, mention the one or two recommendations that matter, "
+                "next": ("Tell the customer the car is held, mention the single most relevant suggestion (one only), "
                          "then call configure_booking with what they agree to (or no arguments for none).")}
 
     # -- configuration helpers
@@ -430,6 +454,64 @@ class ToolRuntime:
                 return hit
         return None
 
+    def begin_turn(self, text: str) -> None:
+        self.turn_no += 1
+        self.user_text = (text or "").lower()
+
+    def _guard(self, name: str, detail: str) -> None:
+        log.info("guard %s: %s", name, detail)
+        self._ui({"type": "guard", "guard": name, "detail": detail})
+
+    def _keywords(self, opt) -> set:
+        name = opt.name.lower()
+        words = {w for w in re.findall(r"[a-zäöüéèàç]{4,}", name) if w not in GENERIC_WORDS}
+        for alias_list in ADDON_ALIASES.values():
+            if any(a in name for a in alias_list):
+                words.update(alias_list)
+        if getattr(opt, "unlimited", False):
+            words.update({"unlimited", "unbegrenzt", "illimité"})
+        return words
+
+    def _consented(self, opt) -> bool:
+        """Consent ledger: a paid option is added only if the customer named it, said yes to a suggestion we
+        showed, accepted that suggestion earlier, or chose it in the app's UI."""
+        if not self.strict or self.ui_call:
+            return True
+        cost = opt.cost_for_rental if opt.cost_for_rental is not None else (opt.amount or 0)
+        if not cost:
+            return True  # free
+        if any(a.get("code") == opt.code for rid, a in self.rec_actions.items()
+               if rid in self.trip.accepted_recommendations):
+            return True
+        if any(w in self.user_text for w in self._keywords(opt)):
+            return True
+        if AFFIRM.search(self.user_text) and any(a.get("code") == opt.code for a in self.rec_actions.values() if a):
+            return True
+        return False
+
+    def _implied_addons(self) -> list[dict]:
+        """Extras the customer's own words imply (baby/child -> child seat, a named second driver, skis...).
+        Everything else that costs money stays a suggestion that needs a yes."""
+        t = self.trip
+        if not self.options:
+            return []
+        wanted: dict[str, int] = {}
+        kids = t.travellers.children or 0
+        extras = [e.lower().strip().replace(" ", "_").replace("-", "_") for e in t.extras]
+        if kids or any(e in ("child_seat", "baby_seat", "booster", "booster_seat") for e in extras):
+            wanted["child_seat"] = max(kids, 1)
+        for e in extras:
+            if e not in wanted and e not in ("child_seat", "baby_seat", "booster", "booster_seat"):
+                wanted[e] = 1
+        rejected = {a.get("code") for rid, a in self.rec_actions.items()
+                    if rid in t.rejected_recommendations and a.get("code")}
+        out = []
+        for name, qty in wanted.items():
+            opt = self._pick_addon(name)
+            if opt and opt.code not in self._implied_off and opt.code not in rejected:
+                out.append({"name": opt.name, "quantity": min(qty, opt.max_quantity)})
+        return out
+
     async def _t_configure_booking(self, mileage=None, protection=None, addons=None, remove_addons=None,
                                    user_requested=None, **_):
         t = self.trip
@@ -437,6 +519,21 @@ class ToolRuntime:
             return {"error": "no vehicle selected yet; call select_vehicle first"}
         if t.status == "confirmed":
             return {"error": "booking already confirmed"}
+        for a in remove_addons or []:  # the customer removed it: never auto-add it back
+            opt = self._pick_addon(str(a))
+            if opt:
+                self._implied_off.add(opt.code)
+        have = set()
+        for a in addons or []:
+            o = self._pick_addon(str(a.get("code") or a.get("name")) if isinstance(a, dict) else str(a))
+            if o:
+                have.add(o.code)
+        auto = [a for a in self._implied_addons() if (self._pick_addon(a["name"]).code not in have)
+                and a["name"] not in [str(x) for x in (remove_addons or [])]]
+        auto_names = {a["name"] for a in auto}
+        implied_codes = {o.code for o in (self._pick_addon(a["name"]) for a in self._implied_addons()) if o}
+        if auto:
+            addons = list(addons or []) + auto
         rejected_codes = {a.get("code"): rid for rid, a in self.rec_actions.items()
                           if rid in t.rejected_recommendations and a.get("code")}
         cfg = dict(t.booking_config)
@@ -446,6 +543,9 @@ class ToolRuntime:
             m = self._pick_mileage(mileage)
             if not m:
                 errors.append(f"unknown mileage '{mileage}'; options: {[x.name for x in self.options.mileage]}")
+            elif not self._consented(m):
+                self._guard("consent_ledger", f"dropped mileage '{m.name}': customer did not ask for it")
+                errors.append(f"'{m.name}' not added: the customer hasn't agreed yet; suggest it and wait for a yes")
             else:
                 mp = m.code
                 cfg["mileage"] = m.name
@@ -453,6 +553,9 @@ class ToolRuntime:
             p = self._pick_protection(protection)
             if not p:
                 errors.append(f"unknown protection '{protection}'; options: {[x.name for x in self.options.protection]}")
+            elif not self._consented(p):
+                self._guard("consent_ledger", f"dropped protection '{p.name}': customer did not ask for it")
+                errors.append(f"'{p.name}' not added: the customer hasn't agreed yet; suggest it and wait for a yes")
             else:
                 pc = p.code
                 cfg["protection"] = p.name
@@ -467,6 +570,10 @@ class ToolRuntime:
             if opt.code in rejected_codes and not user_requested:
                 errors.append(f"the customer declined '{opt.name}' earlier; only add it if they ask again "
                               "(then pass user_requested=true)")
+                continue
+            if opt.name not in auto_names and opt.code not in implied_codes and not self._consented(opt):
+                self._guard("consent_ledger", f"dropped add-on '{opt.name}': customer did not ask for it")
+                errors.append(f"'{opt.name}' not added: the customer hasn't agreed yet; suggest it and wait for a yes")
                 continue
             add[opt.code] = min(qty, opt.max_quantity)
             chosen[opt.name] = add[opt.code]
@@ -498,6 +605,7 @@ class ToolRuntime:
         check = self._price_check(s)
         await self.audit("configure_booking", {"mileage": mp, "protection": pc, "addons": add},
                          {"total": s.total_display})
+        self._ui({"type": "booking_options", "options": self.options.model_dump()})
         self._ui({"type": "booking_summary", "summary": s.model_dump(), "requires_approval": True,
                   "default_consent_ids": s.default_consents(), "price_check": check,
                   "simulated": s.source == "mock"})
@@ -508,6 +616,7 @@ class ToolRuntime:
                                                       "type": x.type} for x in s.terms],
                 "missing_driver_fields": s.missing_driver_fields, "price_check": check,
                 "warnings": errors or None,
+                "auto_added_because_customer_mentioned_it": [a["name"] for a in auto] or None,
                 "next": ("Say the total once, name what's included, and ask them to confirm in the app "
                          "(tap Confirm). You cannot confirm it yourself and must not say it is booked.")}
 

@@ -134,6 +134,53 @@ def test_demo_flow_reaches_confirmation_with_evidence_based_extras():
     run(go())
 
 
+def test_client_can_edit_booking_options_and_get_updated_review_before_confirm():
+    async def go():
+        s, ev = make_session(latency=0.0)
+        await say(s, ev, DEMO_1)
+        await say(s, ev, DEMO_2)
+        assert s.trip.draft_booking_id and s.trip.status == "quoted"
+
+        ev.clear()
+        await s.handle_message({
+            "type": "configure_booking",
+            "mileage": "unlimited",
+            "addons": ["cross_border"],
+            "remove_addons": [],
+            "user_requested": True,
+        })
+        assert any(e["type"] == "booking_options" for e in ev)
+        summary = next(e for e in ev if e["type"] == "booking_summary")
+        assert summary["summary"]["mileage"] == "Unlimited kilometers"
+        assert "Cross-border driving" in summary["summary"]["add_ons"]
+        assert summary["summary"]["total_display"]
+        assert summary["summary"]["lines"]
+        assert s.trip.status == "awaiting_confirmation"
+        assert not any(e["type"] == "confirmed" for e in ev)
+
+        ev.clear()
+        await s.handle_message({
+            "type": "configure_booking",
+            "mileage": "included",
+            "addons": [],
+            "remove_addons": ["cross_border"],
+            "user_requested": True,
+        })
+        updated = next(e for e in ev if e["type"] == "booking_summary")["summary"]
+        assert updated["mileage"] != "Unlimited kilometers"
+        assert "Cross-border driving" not in updated["add_ons"]
+        assert updated["total"] < summary["summary"]["total"]
+        assert not any(e["type"] == "confirmed" for e in ev)
+
+        ev.clear()
+        await s.handle_message({"type": "hello", "conversation_language": "en"})
+        types = [e["type"] for e in ev]
+        assert "ready" in types
+        assert "booking_options" in types
+        assert "booking_summary" in types
+    run(go())
+
+
 def test_declining_recommendations_is_remembered():
     async def go():
         s, ev = make_session()

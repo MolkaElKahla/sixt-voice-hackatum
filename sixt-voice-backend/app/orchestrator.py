@@ -38,6 +38,7 @@ import asyncio
 import json
 import logging
 import random
+import re
 import time
 import uuid
 from collections import deque
@@ -47,6 +48,7 @@ from .config import Config
 from .context import ContextService
 from .journey import TRIGGERS
 from .llm import LLMError
+from .listener import ListenerAgent
 from .models import TripState
 from .prompt import DEFAULT_PROFILE, build_mcp_system_prompt, build_system_prompt
 from .speech import (QUESTION_OPENERS, STT_LOCALES, TTS_LOCALES, SpeechChunker, detect_language,
@@ -59,7 +61,6 @@ Send = Callable[[dict], Awaitable[None]]
 FILLERS = {
     "search_vehicles": ["Let me check what's available.", "One moment, checking the fleet."],
     "get_trip_context": ["Let me look at the route and the weather."],
-    "get_recommendations": ["Let me see what would make this trip easier."],
     "select_vehicle": ["I'll hold that car for you."],
     "configure_booking": ["Putting the final details together."],
 }
@@ -81,6 +82,24 @@ LOCALIZED_ACKS = {
     "de": ["Einen Moment.", "Okay, einen Moment.", "Natürlich, einen Moment."],
     "fr": ["Un instant.", "D'accord, un instant.", "Bien sûr, un instant."],
 }
+
+
+def _words(text: str) -> set:
+    return set(re.findall(r"\w+", (text or "").lower()))
+
+
+def is_repeat(text: str, recent) -> bool:
+    """True when a sentence says (nearly) the same thing, with the same numbers, as one just spoken.
+    Keeps the agent from repeating tips and totals it already gave."""
+    w = _words(text)
+    if len(w) < 4:
+        return False
+    digits = {x for x in w if x.isdigit()}
+    for r in recent:
+        rw = _words(r)
+        if {x for x in rw if x.isdigit()} == digits and len(w & rw) / len(w | rw) >= 0.7:
+            return True
+    return False
 
 
 def confirmation_speech(language: str, reservation_number: str) -> str:
@@ -178,6 +197,8 @@ class VoiceSession:
         self._audit_sink = audit
         self.tools = ToolRuntime(self.trip, backend, self.context, self.profile, cfg,
                                  client_context=lambda: self.client_context, audit=self._audit)
+        self._said_recent: deque = deque(maxlen=16)  # sentences already spoken, to avoid repeating ourselves
+        self.listener = ListenerAgent(self)  # extracts trip facts from partial speech in the background
         self.notifications: list[dict] = []
         self.sent_triggers: set[str] = set()
         self.on_persist: Optional[Callable[["VoiceSession"], None]] = None
@@ -280,6 +301,11 @@ class VoiceSession:
                               "stt_locale": self.stt_locale,
                               "tts_locale": self.tts_locale,
                               "notifications": self.notifications[-5:]})
+            if self.trip.booking_options:
+                await self._send({"type": "booking_options", "options": self.trip.booking_options})
+            if self.trip.summary:
+                await self._send({"type": "booking_summary", "summary": self.trip.summary,
+                                  "requires_approval": True})
             if msg.get("initial_text"):
                 await self.start_turn(msg["initial_text"])
         elif t == "partial":
@@ -288,8 +314,10 @@ class VoiceSession:
             self.update_language(msg.get("conversation_language"), msg.get("stt_locale"), msg.get("tts_locale"))
             await self._send({"type": "language", "conversation_language": self.conversation_language,
                               "stt_locale": self.stt_locale, "tts_locale": self.tts_locale})
+        elif t == "configure_booking":
+            await self.configure_booking(msg)
         elif t == "user_text":
-            await self.start_turn(msg.get("text", ""))
+            await self.start_turn(msg.get("text", ""), msg.get("alternatives"))
         elif t == "interrupt":
             await self.interrupt()
         elif t == "confirm":
@@ -305,12 +333,19 @@ class VoiceSession:
 
     def on_partial(self, text: str) -> list[str]:
         """Speculative work while the user is still talking."""
+        self.listener.feed(text)
+        if text and text.strip():
+            asyncio.get_running_loop().create_task(self._send({"type": "heard_partial", "text": text.strip()[-160:]}))
         return self.context.on_partial(text)
 
-    async def start_turn(self, text: str) -> int:
+    async def start_turn(self, text: str, alternatives: list | None = None) -> int:
         text = (text or "").strip()
         if not text:
             return self._turn_id
+        alts = [str(a).strip() for a in (alternatives or []) if str(a).strip()][:3]
+        if alts:  # speech-recognition n-best list: lets the model repair mishearings
+            text += "\n[speech recognition also heard: " + " | ".join(alts) + "]"
+        self.listener.cancel()  # the main agent takes over; provisional facts stay in the trip
         await self.interrupt(silent=True)  # barge-in: new utterance kills the old turn
         previous_language = self.conversation_language
         self.update_language(detect_language(text, self.conversation_language))
@@ -333,6 +368,22 @@ class VoiceSession:
                                   "interruption_ms": interruption_ms})
                 await self._send({"type": "state", "state": "listening", "turn_id": self._turn_id})
 
+    async def configure_booking(self, choices: dict) -> dict:
+        """Apply explicit UI selections and publish a fresh, editable SIXT summary."""
+        self.tools.ui_call = True  # explicit selection in the app: the customer chose it themselves
+        try:
+            result = await self.tools.call("configure_booking", choices)
+        finally:
+            self.tools.ui_call = False
+        for ui in self.tools.drain_ui():
+            await self._send(ui)
+        await self._send({"type": "draft", "draft": self.trip.draft_view()})
+        await self._send(self.trip_event())
+        if "error" in result:
+            await self._send({"type": "error", "message": result["error"]})
+        self._persist()
+        return result
+
     async def wait_idle(self) -> None:
         if self._task:
             await asyncio.gather(self._task, return_exceptions=True)
@@ -342,10 +393,12 @@ class VoiceSession:
         self.history.clear()
         self.notifications.clear()
         self.sent_triggers.clear()
+        self._said_recent.clear()
         fresh = TripState()
         for k in TripState.model_fields:  # keep the same object the tools hold
             setattr(self.trip, k, getattr(fresh, k))
         self.tools.reset()
+        self.listener.reset()
         await self._send({"type": "draft", "draft": self.trip.draft_view()})
         await self._send(self.trip_event())
         self._persist()
@@ -451,10 +504,15 @@ class VoiceSession:
         last_spoken = [0.0]
         real_spoken = [False]
         progress_said = [False]
+        answered = [0]  # real sentences spoken (opener and fillers do not count)
         opener_said = {"text": None, "recorded": False}
 
         async def speak(text: str, kind: str = "sentence", **extra) -> None:
             nonlocal seq
+            if kind == "sentence":
+                if is_repeat(text, self._said_recent):
+                    return  # we already said this; a person wouldn't say it twice
+                self._said_recent.append(text)
             last_spoken[0] = time.perf_counter()
             if metrics["first_speech_ms"] is None:
                 metrics["first_speech_ms"] = ms()
@@ -466,6 +524,8 @@ class VoiceSession:
             if kind != "filler":
                 real_spoken[0] = True
                 step_spoken.append(text)
+            if kind == "sentence" and not extra.get("opener"):
+                answered[0] += 1
 
         def with_opener(content: str | None) -> str | None:
             """Record the front-end opener in history as part of what the agent said."""
@@ -477,6 +537,7 @@ class VoiceSession:
         prev_assistant = next((m.get("content") for m in reversed(self.history)
                                if m["role"] == "assistant" and m.get("content")), "")
         self.history.append({"role": "user", "content": user_text})
+        self.tools.begin_turn(user_text)
         await emit({"type": "state", "state": "thinking"})
 
         opener_model = self.opener_model
@@ -518,6 +579,7 @@ class VoiceSession:
         try:
             tool_schemas = await self.tools.llm_schemas()
             for _step in range(self.cfg.max_tool_steps):
+                metrics["steps"] = _step + 1
                 metrics["llm_steps"] += 1
                 step_spoken.clear()
                 system_prompt = (
@@ -605,8 +667,32 @@ class VoiceSession:
             else:
                 log.warning("hit MAX_TOOL_STEPS")
 
+            if answered[0] == 0 and not self.tools.uses_remote_mcp:
+                # silent-turn guard: the customer must never be left without an answer after the tools ran
+                await emit({"type": "guard", "guard": "silent_turn",
+                            "detail": "model produced no answer after its tool calls; asking it to answer now"})
+                nudge = {"role": "user", "content": "[system note: you have not answered the customer yet. Reply "
+                         "now in one or two natural sentences using what you already know. No tool calls.]"}
+                sys_p = build_system_prompt(self.trip, self.profile, self.client_context, self.cfg.timezone,
+                                            opener=use_opener, conversation_language=language)
+                chunker = SpeechChunker(language=language)
+                text = ""
+                async for ev in self.llm.stream(self._messages(sys_p) + [nudge], [],
+                                                **({"model": self.model} if self.model else {})):
+                    if ev.kind == "text":
+                        text += ev.text
+                        for chunk in chunker.feed(ev.text):
+                            await speak(chunk)
+                tail = chunker.flush()
+                if tail:
+                    await speak(tail)
+                if text.strip():
+                    self.history.append({"role": "assistant", "content": text.strip()})
+
             metrics["total_ms"] = ms()
             metrics["prefetch_hits"] = self.context.prefetch_hits - metrics["prefetch_hits"]
+            metrics["facts_heard_early"] = self.listener.runs and len(self.listener.owned)
+            metrics["language"] = language
             await emit({"type": "turn_done", "metrics": metrics})
             await emit({"type": "state", "state": "listening"})
 
@@ -690,7 +776,10 @@ class VoiceSession:
             setattr(self.trip, k, getattr(loaded, k))
         self.history = state.get("history") or []
         self.client_context = state.get("client_context") or {}
-        self.profile.update(state.get("profile") or {})
+        restored_profile = state.get("profile") or {}
+        if restored_profile.get("name") == "Alex":
+            restored_profile = {k: v for k, v in restored_profile.items() if k != "name"}
+        self.profile.update(restored_profile)
         self.conversation_language = normalize_language(
             state.get("conversation_language") or self.profile.get("language") or "en")
         self.stt_locale = state.get("stt_locale") or STT_LOCALES[self.conversation_language]
