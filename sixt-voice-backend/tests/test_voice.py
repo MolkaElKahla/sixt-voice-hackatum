@@ -44,6 +44,35 @@ def test_language_contract_defaults_switches_and_preserves():
     run(go())
 
 
+def test_hello_uses_nested_locale_contract_and_emits_explicit_switch_event():
+    async def go():
+        s, ev = make_session(latency=0.0)
+        await s.handle_message({
+            "type": "hello",
+            "client_context": {"device_locale": "de-DE", "conversation_language": "fr",
+                               "stt_locale": "de-DE", "tts_locale": "de-DE"},
+        })
+        assert s.conversation_language == "fr"
+        assert s.stt_locale == s.tts_locale == "fr-FR"
+        ready = ev[-1]
+        assert ready["type"] == "ready" and ready["conversation_language"] == "fr"
+
+        await s.handle_message({"type": "set_language", "conversation_language": "de", "stt_locale": "fr-FR"})
+        assert s.conversation_language == "de"
+        assert s.stt_locale == s.tts_locale == "de-DE"
+        assert ev[-1] == {**ev[-1], "type": "language", "conversation_language": "de",
+                           "stt_locale": "de-DE", "tts_locale": "de-DE"}
+    run(go())
+
+
+def test_language_detection_is_conservative_but_switches_real_sentences():
+    from app.speech import detect_language
+
+    assert detect_language("merci", "en") == "en"  # one borrowed word is not a language switch
+    assert detect_language("Je voudrais une voiture avec un chien", "en") == "fr"
+    assert detect_language("Ich möchte ein Auto mit Hund mieten", "fr") == "de"
+
+
 class TwoModelLLM:
     """Fast model answers instantly; main model is the scripted agent (slower)."""
 

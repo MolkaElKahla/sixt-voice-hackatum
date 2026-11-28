@@ -334,3 +334,13 @@ def test_chunker_never_splits_a_streaming_price():
     for tok in ["The total is 82", ".", "81 EUR", " with unlimited km. ", "Tap Confirm."]:
         out += c.feed(tok)
     assert out == ["The total is 82 euros 81 with unlimited kilometres."] and c.flush() == "Tap Confirm."
+
+
+def test_chunker_bounds_a_long_punctuation_free_tts_response():
+    c = SpeechChunker(max_chars=100)
+    words = " ".join(["comfortable"] * 40)
+    chunks = c.feed(words)
+    tail = c.flush()
+    assert len(chunks) >= 3
+    assert all(len(chunk) <= 101 for chunk in chunks)
+    assert " ".join(chunks + [tail]) == words

@@ -25,7 +25,13 @@ def normalize_language(value: str | None) -> str:
 
 
 def detect_language(text: str, current: str = "en") -> str:
-    """Detect an explicit language choice or a strong supported-language signal."""
+    """Detect an explicit switch or a high-confidence EN/DE/FR utterance.
+
+    A weak clue never changes the current conversation language.  This is
+    intentionally conservative: one borrowed word such as ``merci`` must not
+    flip an English booking into French, while a real German/French sentence
+    should switch without asking the customer to repeat themselves.
+    """
     low = (text or "").strip().lower()
     switch_patterns = (
         ("de", (r"\b(speak|talk|continue|answer)\s+(in\s+)?german\b",
@@ -39,12 +45,24 @@ def detect_language(text: str, current: str = "en") -> str:
         if any(re.search(pattern, low) for pattern in patterns):
             return code
 
-    score = {"en": 0, "de": 0, "fr": 0}
-    score["de"] += len(re.findall(r"\b(ich|und|bitte|münchen|fahr(e|en|t)?|möchte)\b", low))
-    score["fr"] += len(re.findall(r"\b(je|avec|merci|où|voiture|rendez|bonjour|vais)\b", low))
-    score["en"] += len(re.findall(r"\b(the|please|with|going|airport|car|from|good)\b", low))
+    score = {
+        "de": len(re.findall(r"\b(ich|und|bitte|münchen|fahr(?:e|en|t)?|möchte|brauche|einen|für|mit|"
+                              r"habe|kann|nicht|eine|mieten|fahrzeug|deutsch)\b", low)),
+        "fr": len(re.findall(r"\b(je|avec|merci|où|voiture|rendez|bonjour|vais|voudrais|pour|une|"
+                              r"français|location|peux|besoin|est|pas)\b", low)),
+        "en": len(re.findall(r"\b(the|please|with|going|airport|car|from|good|i|want|need|would|"
+                              r"for|to|can|english)\b", low)),
+    }
+    strong_greeting = {
+        "de": bool(re.search(r"\b(guten tag|guten morgen|hallo)\b", low)),
+        "fr": bool(re.search(r"\b(bonjour|bonsoir|salut)\b", low)),
+        "en": bool(re.search(r"\b(hello|good morning|good evening)\b", low)),
+    }
     detected = max(score, key=score.get)
-    return detected if score[detected] >= 2 else normalize_language(current)
+    runner_up = max(v for code, v in score.items() if code != detected)
+    if strong_greeting[detected] or (score[detected] >= 2 and score[detected] > runner_up):
+        return detected
+    return normalize_language(current)
 
 _END = re.compile(r'([.!?…]+["”)\]]?)(\s+)')
 _SOFT = re.compile(r'([,;:—–])(\s+)')
@@ -183,11 +201,23 @@ def clean(text: str, language: str = "en") -> str:
 
 
 class SpeechChunker:
-    def __init__(self, first_soft_min: int = 22, language: str = "en"):
+    def __init__(self, first_soft_min: int = 22, language: str = "en", max_chars: int = 260):
         self.buf = ""
         self.emitted = 0
         self.first_soft_min = first_soft_min
         self.language = normalize_language(language)
+        self.max_chars = max(80, max_chars)
+
+    def _forced_break(self) -> int | None:
+        """Find a natural bound for a very long, punctuation-free sentence."""
+        if len(self.buf) <= self.max_chars:
+            return None
+        window = self.buf[:self.max_chars + 1]
+        soft = [m.end(1) for m in _SOFT.finditer(window) if m.end(1) >= self.max_chars // 2]
+        if soft:
+            return soft[-1]
+        space = window.rfind(" ")
+        return space if space >= self.max_chars // 2 else self.max_chars
 
     def feed(self, text: str) -> list[str]:
         self.buf += text
@@ -198,15 +228,18 @@ class SpeechChunker:
             while m and m.group(1) == "." and re.search(r"\d$", self.buf[: m.start(1)]) and \
                     re.match(r"\d", self.buf[m.end(1):m.end(1) + 1] or ""):
                 m = _END.search(self.buf, m.end())
-            if m is None and self.emitted + len(out) == 0:
+            cut = m.end(1) if m else None
+            if cut is None and self.emitted + len(out) == 0:
                 for s in _SOFT.finditer(self.buf):
                     if s.end(1) >= self.first_soft_min:
-                        m = s
+                        cut = s.end(1)
                         break
-            if m is None:
+            if cut is None:
+                cut = self._forced_break()
+            if cut is None:
                 break
-            chunk = clean(self.buf[: m.end(1)], self.language)
-            self.buf = self.buf[m.end():]
+            chunk = clean(self.buf[:cut], self.language)
+            self.buf = self.buf[cut:]
             if chunk:
                 out.append(chunk)
         self.emitted += len(out)

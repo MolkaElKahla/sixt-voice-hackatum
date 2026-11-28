@@ -41,6 +41,18 @@ struct ContentView: View {
             Text(phaseCopy)
                 .foregroundStyle(.secondary)
             Spacer()
+            Menu {
+                Button("English") { model.selectConversationLanguage("en") }
+                Button("Deutsch") { model.selectConversationLanguage("de") }
+                Button("Français") { model.selectConversationLanguage("fr") }
+            } label: {
+                Text(model.conversationLanguage.uppercased())
+                    .font(.caption2.weight(.bold))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Color.white.opacity(0.08), in: Capsule())
+            }
+            .accessibilityLabel("Conversation language")
             Text(model.connected ? "Live" : "Offline")
                 .font(.caption2.weight(.semibold))
                 .textCase(.uppercase)

@@ -1,101 +1,113 @@
-# iOS Voice Handoff
+# iOS voice implementation and device-validation handoff
 
-No iOS Swift files should be changed by the backend implementation team. Apply these changes in the iOS teammate's branch.
+Status: the native implementation is now in this repository. The remaining
+validation item is a physical iPhone, because `SFSpeechRecognizer` availability
+and installed enhanced voices are device/region dependent.
 
-## 1. Separate locale concepts
+## Implemented native voice contract
 
-Do not use `Locale.current.identifier` as the conversation language.
+`ios/SixtVoice/SixtVoice/SpeechEngine.swift` and
+`ios/SixtVoice/SixtVoice/SessionModel.swift` implement the following.
 
-Send these values in `hello`, `/v1/sessions`, and `/v1/sessions/{sid}/context`:
+- Conversation language is an explicit EN/DE/FR choice. It defaults to English,
+  is persisted independently of `Locale.current`, and is visible in the app
+  header.
+- Each socket `hello` sends `device_locale` only for diagnostics plus the
+  explicit top-level `conversation_language`, `stt_locale`, and `tts_locale`.
+  It also resumes the stored server session and event sequence when available.
+- `set_language` changes the server session immediately. A server `language`
+  event (or `ready`/`speech` event) updates both recognizer and synthesizer.
+- STT creates `SFSpeechRecognizer(locale:)` with `en-US`, `de-DE`, or `fr-FR`.
+  Unsupported/mismatched locale values fall back safely to the canonical locale
+  for the selected language; no device locale can override it.
+- TTS uses the event's `conversation_language` and `tts_locale`, prefers an
+  installed enhanced voice for that locale, then regional fallbacks: EN
+  `en-US/en-GB/en-AU`, DE `de-DE/de-AT/de-CH`, FR `fr-FR/fr-CA`.
+- The engine serializes playback by `turn_id` and `seq`, drops replayed chunks,
+  stops queued audio on barge-in, and calls the model back only after the final
+  queued chunk finishes.
+- Recognition uses one generation-guarded task at a time. It removes the input
+  tap, cancels the prior task before restart, rotates before the usual iOS
+  session timeout, ignores stale callbacks, suppresses duplicate partial/final
+  transcripts, and surfaces permission/unavailable errors in the UI.
+- Backgrounding stops capture and foregrounding resumes it only if the customer
+  was actively listening. Voice-chat mode plus input voice processing and a
+  transcript echo guard reduce TTS-to-mic feedback while retaining barge-in.
+- WebSocket callbacks are connection-generation guarded so an old reconnect
+  cannot inject audio or events into a newer connection.
 
-- `device_locale`: the system locale, for diagnostics only.
-- `conversation_language`: `en`, `de`, or `fr`.
-- `stt_locale`: `en-US`, `de-DE`, or `fr-FR`.
-- `tts_locale`: `en-US`, `de-DE`, or `fr-FR`.
+## Server wire contract
 
-Default `conversation_language` to `en` unless the user explicitly selected another language or a prior server session restores it.
+The canonical values are:
 
-```swift
-var context: [String: Any] = [
-    "device_locale": Locale.current.identifier,
-    "timezone": TimeZone.current.identifier,
-    "conversation_language": conversationLanguage,
-    "stt_locale": sttLocale,
-    "tts_locale": ttsLocale,
-]
-```
+| conversation language | STT locale | TTS locale |
+|---|---|---|
+| `en` | `en-US` | `en-US` |
+| `de` | `de-DE` | `de-DE` |
+| `fr` | `fr-FR` | `fr-FR` |
 
-## 2. STT recognition
+The initial message is:
 
-Create `SFSpeechRecognizer` with the explicit STT locale:
-
-```swift
-private var recognizer: SFSpeechRecognizer?
-
-func setLanguage(_ localeIdentifier: String) {
-    recognizer = SFSpeechRecognizer(locale: Locale(identifier: localeIdentifier))
+```json
+{
+  "type": "hello",
+  "session_id": "optional-resume-id",
+  "replay_from_eid": 17,
+  "conversation_language": "de",
+  "stt_locale": "de-DE",
+  "tts_locale": "de-DE",
+  "client_context": {
+    "device_locale": "en-DE",
+    "timezone": "Europe/Berlin"
+  }
 }
 ```
 
-- Start listening with `SFSpeechRecognizer(locale:)`.
-- Send partial transcripts only to `/v1/sessions/{sid}/partial`.
-- Send only final transcripts to `/v1/sessions/{sid}/messages` or `user_text`.
-- Ignore partial results while the assistant is speaking unless they are a genuine barge-in utterance.
-- Debounce partial server prefetch calls.
-- Cancel recognition before restarting the audio engine.
-- Remove the input tap before ending recognition.
-- Restart recognition only after a final result or a supported recognition error, never for every callback.
+To change language from the app, send:
 
-## 3. TTS
-
-Use the `conversation_language` and `tts_locale` returned by server `ready` and speech events.
-
-```swift
-let utterance = AVSpeechUtterance(string: text)
-utterance.rate = AVSpeechUtteranceDefaultSpeechRate
-utterance.pitchMultiplier = 1.0
-
-let preferredLanguages = [
-    "en": ["en-AU", "en-GB", "en-US"],
-    "de": ["de-DE", "de-AT", "de-CH"],
-    "fr": ["fr-FR", "fr-CA"],
-]
-
-if let language = preferredLanguages[conversationLanguage]?.first(where: {
-    AVSpeechSynthesisVoice(language: $0) != nil
-}) {
-    utterance.voice = AVSpeechSynthesisVoice(language: language)
-}
+```json
+{"type":"set_language","conversation_language":"fr","stt_locale":"fr-FR","tts_locale":"fr-FR"}
 ```
 
-For demo reliability, prefer an installed premium-enhanced voice by quality/locale where available. AVSpeechSynthesizer on-device availability varies by iPhone. Do not assume the same voice exists across devices.
+The server emits `language` before a naturally detected turn switch and includes
+`conversation_language` and `tts_locale` on every `speech` event. `ready` also
+includes all three locale fields. Older clients may ignore these additive fields.
 
-## 4. Speech sequencing
+## Barge-in and STT rules
 
-The backend sends speech events with:
+Only final transcripts send `user_text`. Partial transcripts are debounced for
+speculative prefetch. A genuine partial with two or more words while speaking
+stops device TTS, sends `interrupt`, and then waits for the final transcript to
+send the new turn. Matching recent spoken text is discarded as echo.
 
-- `turn_id`
-- `seq`
-- `conversation_language`
-- `tts_locale`
+Clients must drop every event with `turn_id <= droppedThrough`, call
+`stopSpeaking(at: .immediate)` on interruption, and never reuse old sequence
+buffers. The included client does all three.
 
-Rules:
+## Physical iPhone validation procedure
 
-- Queue only the latest `turn_id`.
-- Ignore all events from `turn_id <= droppedThrough`.
-- Never play a canceled turn's queued utterances.
-- Call `stopSpeaking(at: .immediate)` on barge-in.
-- Clear the sequence buffer before the new turn.
-- Preserve `seq` ordering.
+This has not been run in this Windows workspace. Run it on at least one device
+with each language's enhanced voice both installed and absent.
 
-## 5. Barge-in
+1. Build `ios/SixtVoice` in Xcode on an iPhone, grant Microphone and Speech
+   Recognition permissions, and point it at a reachable `ws://` or `wss://`
+   backend.
+2. With device language set to English, choose **Deutsch** in the app. Confirm
+   the server `ready` contains `de/de-DE/de-DE`; speak a German booking request
+   and verify recognition and speech remain German.
+3. Repeat with **Français** while the device language is German. Verify no
+   French request falls back to a device-language voice and that the unavailable
+   voice case uses a same-language regional fallback.
+4. Start an English turn, say “Bitte auf Deutsch weitermachen”, and verify the
+   `language` event arrives before the reply. The next recognition session and
+   spoken reply must be `de-DE`.
+5. During a long reply, say a two-word interruption. Verify audio stops
+   immediately, no old `seq` audio returns, only one final request reaches the
+   server, and the interruption metric is present.
+6. Leave the app and return while listening. Verify capture resumes once, with
+   no duplicate audio tap or repeated final transcript. Deny permissions and
+   verify the typed path remains usable.
 
-On a real final transcript or a partial with at least two words:
-
-1. Call `stopSpeaking(at: .immediate)`.
-2. Clear the pending speech buffer.
-3. Send `interrupt`.
-4. Send the final transcript as `user_text`.
-5. Reset the listening state only after the server confirms `interrupted` or the new turn starts.
-
-Echo filtering remains important: do not send text recognized while the app's own TTS is audible.
+Record iPhone model, iOS version, installed voice name/quality, network type,
+first-audio latency, interruption latency, and any recognition availability
+message for the release checklist.

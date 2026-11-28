@@ -21,7 +21,8 @@ All messages are JSON text frames.
 
 | type | fields | meaning |
 |---|---|---|
-| `hello` | `session_id?`, `replay_from_eid?`, `client_context?`, `initial_text?`, `profile?`, `model?`, `opener_model?` | Must be the first message. `model` / `opener_model` override the LLM per session (A/B tests; `""` turns the opener off). Without `session_id` a new journey starts. With `session_id` the journey resumes. `replay_from_eid` re-sends missed events (use `0` after a Siri start). `initial_text` starts a turn right away. |
+| `hello` | `session_id?`, `replay_from_eid?`, `client_context?`, `initial_text?`, `profile?`, `model?`, `opener_model?`, `conversation_language?`, `stt_locale?`, `tts_locale?` | Must be the first message. `model` / `opener_model` override the LLM per session (A/B tests; `""` turns the opener off). Without `session_id` a new journey starts. With `session_id` the journey resumes. `replay_from_eid` re-sends missed events (use `0` after a Siri start). `initial_text` starts a turn right away. Language is explicit: `en/en-US/en-US`, `de/de-DE/de-DE`, or `fr/fr-FR/fr-FR`; default is English, not the device locale. |
+| `set_language` | `conversation_language`, `stt_locale?`, `tts_locale?` | Explicit EN/DE/FR selection. The server canonicalizes locales and emits a `language` event. |
 | `partial` | `text` | Partial STT transcript. Starts speculative prefetch (geocoding and weather). Send it debounced, about every 300 ms. |
 | `user_text` | `text` | Final transcript. Starts a turn and interrupts a running one. |
 | `interrupt` | | Barge-in: the user started talking over the agent. |
@@ -33,7 +34,7 @@ All messages are JSON text frames.
 `client_context` (all optional):
 
 ```json
-{"locale": "en-DE", "timezone": "Europe/Berlin", "city": "Garching",
+{"device_locale": "en-DE", "conversation_language": "en", "stt_locale": "en-US", "tts_locale": "en-US", "timezone": "Europe/Berlin", "city": "Garching",
  "flight_number": "LH 1839", "flight_scheduled_arrival": "2026-12-04T16:15",
  "calendar_events": [{"title": "Dinner", "start": "2026-12-04T21:00", "end": "2026-12-04T23:00", "location": "Florence"}]}
 ```
@@ -44,9 +45,10 @@ Every event has `type`, `eid` (a monotonic event id per session, useful for repl
 
 | type | payload | what the app does |
 |---|---|---|
-| `ready` | `session_id`, `draft`, `trip`, `notifications[]` | Store `session_id` (in UserDefaults) for resume. |
+| `ready` | `session_id`, `draft`, `trip`, `notifications[]`, `conversation_language`, `stt_locale`, `tts_locale` | Store `session_id` (in UserDefaults) for resume and configure native STT/TTS from explicit language fields. |
+| `language` | `conversation_language`, `stt_locale`, `tts_locale` | Language selected by the app or detected from a clear user request. Recreate STT and update TTS before the next turn. |
 | `state` | `state`: `thinking` \| `listening` | Orb animation. |
-| `speech` | `text`, `kind`: `sentence` \| `filler` \| `notification`, `seq`, `opener?` | **Queue into TTS in `seq` order.** Drop speech whose `turn_id` is older than the current one. Text is already TTS-normalized. `opener: true` marks the instant acknowledgment from the fast model. |
+| `speech` | `text`, `kind`: `sentence` \| `filler` \| `notification`, `seq`, `opener?`, `conversation_language`, `tts_locale` | **Queue into TTS in `seq` order.** Drop speech whose `turn_id` is older than the current one. Configure the voice from this event, never the device locale. Text is already TTS-normalized. `opener: true` marks the instant acknowledgment from the fast model. |
 | `assistant_delta` | `text` | Raw tokens for live captions (optional). |
 | `tool_call` / `tool_result` | `name`, `args` / `result` | Debug, or "Checking weather and roads…" hints. |
 | `draft` | `draft` | Legacy booking card. The existing `TripDraft.parse` keeps working: same keys. |
@@ -71,13 +73,13 @@ Every event has `type`, `eid` (a monotonic event id per session, useful for repl
 
 | Method & path | Body | Returns |
 |---|---|---|
-| `POST /v1/sessions` | `{initial_text?, client_context?, profile?, session_id?}` | `{session_id, turn_id, stage, status, trip, draft, summary, notifications, last_eid}`. With `initial_text` the first turn **starts immediately**. Attach with WS `hello{session_id, replay_from_eid: 0}`, or poll `/events`. |
+| `POST /v1/sessions` | `{initial_text?, client_context?, profile?, session_id?, conversation_language?, stt_locale?, tts_locale?}` | `{session_id, turn_id, stage, status, trip, draft, summary, notifications, last_eid, conversation_language, stt_locale, tts_locale}`. With `initial_text` the first turn **starts immediately**. Attach with WS `hello{session_id, replay_from_eid: 0}`, or poll `/events`. |
 | `GET /v1/sessions/{id}` | | Same view: current trip, stage, summary. Use it to resume a trip. |
 | `POST /v1/sessions/{id}/messages` | `{text}` | **SSE stream** (`text/event-stream`) of this turn's events, ending with `turn_done`. Each frame is `id: <eid>`, `event: <type>`, `data: <json>`. |
 | `GET /v1/sessions/{id}/events?after=<eid>` | | `{events[], last_eid}`. Replay buffer of the last 400 events. |
 | `POST /v1/sessions/{id}/partial` | `{text}` | `{prefetching: ["Florence"]}` |
 | `POST /v1/sessions/{id}/interrupt` | | `{ok}` |
-| `POST /v1/sessions/{id}/context` | `{client_context}` | Merge device context (calendar, location, flight). |
+| `POST /v1/sessions/{id}/context` | `{client_context, conversation_language?, stt_locale?, tts_locale?}` | Merge device context (calendar, location, flight) and optionally update explicit voice language. |
 | `POST /v1/sessions/{id}/actions/confirm` | `{agreed_total, consent_ids?, sms_opt_in?}` | `200 {confirmation_number, simulated, total, trip}`, or `409` if nothing is ready or the total changed. |
 | `POST /v1/sessions/{id}/recommendations/{rid}/accept\|decline` | | `{accepted[], declined[]}` |
 | `GET /v1/sessions/{id}/journey` | | Checklist, pickup guidance, return plan, contacts. |

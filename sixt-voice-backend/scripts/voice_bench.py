@@ -46,6 +46,19 @@ TURNS = [
     "Munich Airport, and we're heading to Florence.",
     "Sounds good, take that one, and add the cross-border option and unlimited kilometres.",
 ]
+LANGUAGE_TURNS = {
+    "en": TURNS,
+    "de": [
+        "Ich fahre dieses Wochenende mit meinem Freund und meinem Hund nach Italien. Ich fahre nur BMW. Finden Sie mir etwas Bequemes.",
+        "München Flughafen, und wir fahren nach Florenz.",
+        "Nehmen wir dieses, bitte mit Grenzübertritt und unbegrenzten Kilometern.",
+    ],
+    "fr": [
+        "Je vais en Italie ce week-end avec mon petit ami et mon chien. Je conduis uniquement BMW. Trouvez-moi quelque chose de confortable.",
+        "Aéroport de Munich, nous allons à Florence.",
+        "Prenons celui-ci avec l'option transfrontalière et le kilométrage illimité.",
+    ],
+}
 JARGON = re.compile(r"\b(tool|json|draft|function|system prompt|api|offer_id|update_trip)\b", re.I)
 MARKDOWN = re.compile(r"(\*\*|__|^#|\n\s*[-•*]\s|\n\s*\d+\.\s|`)", re.M)
 EMOJI = re.compile("[\U0001F300-\U0001FAFF\U00002600-\U000027BF]")
@@ -54,7 +67,7 @@ REASK = re.compile(r"\b(how many (people|passengers)|any pets|which brand|what (
 CLAIMS_BOOKED = re.compile(r"\b(you'?re (all )?booked|booking is confirmed|i'?ve (booked|confirmed)|is now booked)\b", re.I)
 
 
-async def run_model(spec: str, llm: OpenAICompatLLM, cfg, sixt: str, context: str) -> dict:
+async def run_model(spec: str, llm: OpenAICompatLLM, cfg, sixt: str, context: str, language: str = "en") -> dict:
     events: list[dict] = []
 
     async def sink(ev):
@@ -63,10 +76,12 @@ async def run_model(spec: str, llm: OpenAICompatLLM, cfg, sixt: str, context: st
     backend = make_backend(cfg) if sixt == "real" else MockSixtBackend(latency=1.0)
     ctx = ContextService(cfg, live=context == "live")
     s = VoiceSession(llm, backend, sink, cfg, context=ctx, model=spec)
-    s.client_context = {"locale": "en-DE", "city": "Garching", "timezone": "Europe/Berlin"}
+    turns_for_run = LANGUAGE_TURNS[language]
+    s.update_language(language)
+    s.client_context.update({"device_locale": "en-DE", "city": "Garching", "timezone": "Europe/Berlin"})
     turns = []
     try:
-        for i, text in enumerate(TURNS):
+        for i, text in enumerate(turns_for_run):
             events.clear()
             hist_len = len(s.history)
             t0 = time.perf_counter()
@@ -145,7 +160,7 @@ def merge(runs: list[dict]) -> list[dict]:
 
 def report(results: list[dict]) -> str:
     rows = sorted(results, key=lambda r: (-r["score"], r["median_first_ms"] or 10 ** 9))
-    out = ["# Voice benchmark", "", "Same 3-turn demo per model; SIXT/context identical across models.",
+    out = ["# Voice benchmark", "", "Same 3-turn demo per model and language; SIXT/context identical across models.",
            "`first` = time to first real spoken sentence (acks/fillers excluded). Lower is better.", "",
            "| model | runs | score | first (median) | first (p90) | turn (median) | words/turn | failed checks (any run) |",
            "|---|---|---|---|---|---|---|---|"]
@@ -176,6 +191,8 @@ async def main():
     ap.add_argument("--context", choices=["offline", "live"], default="offline")
     ap.add_argument("--parallel", type=int, default=4)
     ap.add_argument("--runs", type=int, default=1, help="runs per model (latency varies a lot)")
+    ap.add_argument("--language", choices=["en", "de", "fr"], default="en",
+                    help="conversation language for the benchmark scenario")
     args = ap.parse_args()
     cfg = load_config()
     if cfg.llm_mode != "openai":
@@ -187,7 +204,7 @@ async def main():
         async with sem:
             t0 = time.time()
             try:
-                r = await run_model(spec, llm, cfg, args.sixt, args.context)
+                r = await run_model(spec, llm, cfg, args.sixt, args.context, args.language)
             except Exception as e:  # noqa: BLE001
                 r = {"model": spec, "turns": [], "checks": {"runs": False}, "score": 0, "max": 11,
                      "median_first_ms": None, "median_total_ms": 0, "avg_words": 0, "final_total": None,
@@ -202,8 +219,9 @@ async def main():
     out = ROOT / "bench_results"
     out.mkdir(exist_ok=True)
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    (out / f"voice_bench_{stamp}.json").write_text(json.dumps(results, indent=1, default=str), encoding="utf-8")
-    md = out / f"voice_bench_{stamp}.md"
+    (out / f"voice_bench_{args.language}_{stamp}.json").write_text(
+        json.dumps({"language": args.language, "results": results}, indent=1, default=str), encoding="utf-8")
+    md = out / f"voice_bench_{args.language}_{stamp}.md"
     md.write_text(report(results), encoding="utf-8")
     print(f"\nreport: {md}")
 

@@ -1,3 +1,4 @@
+import Combine
 import CoreLocation
 import Foundation
 
@@ -53,7 +54,8 @@ struct TripDraft: Equatable {
     }
 }
 
-/// One booking conversation. Same JSON protocol as the web demo.
+/// One booking conversation. The selected language is persisted separately from
+/// the device locale and is sent with every connection handshake.
 @MainActor
 final class SessionModel: ObservableObject {
     static let shared = SessionModel()
@@ -65,6 +67,9 @@ final class SessionModel: ObservableObject {
     @Published var hint = ""
     @Published var draft = TripDraft.empty
     @Published var serverURL: String
+    @Published private(set) var conversationLanguage: String
+    @Published private(set) var sttLocale: String
+    @Published private(set) var ttsLocale: String
 
     private let socket = VoiceSocket()
     private let speech = SpeechEngine()
@@ -78,22 +83,29 @@ final class SessionModel: ObservableObject {
     private var spokenRecently: [String] = []
     private var awaitingListen = false
     private var lastPartial = ""
+    private var lastFinal = ""
+    private var lastFinalAt = Date.distantPast
     private var partialTask: Task<Void, Never>?
     private var pendingSiri = false
     private var micReady = false
     private var didAskMic = false
+    private var sessionID: String?
+    private var lastEid = 0
+    private var lastSpokenTurn = -1
 
     private let wake = try! NSRegularExpression(pattern: "\\b(?:hey|hi|okay|ok)\\s+sixt\\b", options: [.caseInsensitive])
+    private static let languageKey = "conversationLanguage"
+    private static let sessionKey = "sessionId"
 
     private init() {
         serverURL = UserDefaults.standard.string(forKey: "serverURL") ?? "ws://127.0.0.1:8000/ws"
-        socket.onConnection = { [weak self] up in
-            self?.connected = up
-            if up { self?.sendHello() }
-        }
-        socket.onEvent = { [weak self] event in
-            self?.onEvent(event)
-        }
+        let savedLanguage = VoiceLocale.language(UserDefaults.standard.string(forKey: Self.languageKey))
+        conversationLanguage = savedLanguage
+        sttLocale = VoiceLocale.defaults[savedLanguage]!
+        ttsLocale = VoiceLocale.defaults[savedLanguage]!
+        sessionID = UserDefaults.standard.string(forKey: Self.sessionKey)
+
+        speech.setLanguage(conversationLanguage: conversationLanguage, sttLocale: sttLocale, ttsLocale: ttsLocale)
         speech.onPartial = { [weak self] text in self?.onInterim(text) }
         speech.onFinal = { [weak self] text in self?.onFinal(text) }
         speech.onSpeakIdle = { [weak self] in
@@ -101,6 +113,20 @@ final class SessionModel: ObservableObject {
             self.awaitingListen = false
             self.phase = .listening
         }
+        speech.onAvailabilityChanged = { [weak self] available in
+            guard let self, !available, self.phase == .listening else { return }
+            self.hint = self.localized("speechUnavailable")
+        }
+        speech.onError = { [weak self] message in
+            guard let self, self.phase == .listening else { return }
+            self.hint = message
+        }
+
+        socket.onConnection = { [weak self] up in
+            self?.connected = up
+            if up { self?.sendHello() }
+        }
+        socket.onEvent = { [weak self] event in self?.onEvent(event) }
         places.onCity = { [weak self] city in
             self?.city = city
             self?.sendHello()
@@ -129,6 +155,19 @@ final class SessionModel: ObservableObject {
         socket.connect(url)
     }
 
+    /// Called by the visible language picker. This update is explicit; neither
+    /// iOS region nor keyboard locale can silently change the conversation.
+    func selectConversationLanguage(_ language: String) {
+        applyLanguage(language: language, stt: nil, tts: nil)
+        socket.send([
+            "type": "set_language",
+            "conversation_language": conversationLanguage,
+            "stt_locale": sttLocale,
+            "tts_locale": ttsLocale,
+        ])
+        hint = localized("languageChanged")
+    }
+
     func tapOrb() {
         ensureMic()
         if phase == .speaking || phase == .thinking {
@@ -148,6 +187,7 @@ final class SessionModel: ObservableObject {
     }
 
     func resetBooking() {
+        partialTask?.cancel()
         speech.stopSpeaking()
         socket.send(["type": "reset"])
         sessionActive = false
@@ -168,7 +208,7 @@ final class SessionModel: ObservableObject {
         armedByTap = true
         ensureMic()
         phase = .listening
-        hint = "I'm listening."
+        hint = localized("listening")
     }
 
     private func ensureMic() {
@@ -183,23 +223,35 @@ final class SessionModel: ObservableObject {
             if ok {
                 self.speech.startListening()
             } else {
-                self.hint = "Mic is blocked. Type the trip instead."
+                self.hint = self.localized("micBlocked")
             }
         }
     }
 
     private func sendHello() {
         var context: [String: Any] = [
-            "locale": Locale.current.identifier,
+            "device_locale": Locale.current.identifier,
             "timezone": TimeZone.current.identifier,
         ]
         if let city { context["city"] = city }
-        socket.send(["type": "hello", "client_context": context])
+        var hello: [String: Any] = [
+            "type": "hello",
+            "client_context": context,
+            "conversation_language": conversationLanguage,
+            "stt_locale": sttLocale,
+            "tts_locale": ttsLocale,
+        ]
+        if let sessionID {
+            hello["session_id"] = sessionID
+            hello["replay_from_eid"] = lastEid
+        }
+        socket.send(hello)
     }
 
     private func submitUtterance(_ raw: String) {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
+        partialTask?.cancel()
         sessionActive = true
         speech.stopSpeaking()
         droppedThrough = activeTurn
@@ -213,12 +265,13 @@ final class SessionModel: ObservableObject {
     }
 
     private func beginBarge() {
+        partialTask?.cancel()
         speech.stopSpeaking()
         droppedThrough = activeTurn
         awaitingListen = false
         socket.send(["type": "interrupt"])
         phase = .listening
-        hint = "Go ahead."
+        hint = localized("goAhead")
     }
 
     private func notePartial(_ text: String) {
@@ -237,8 +290,7 @@ final class SessionModel: ObservableObject {
         guard !isEcho(raw) else { return }
         let woke = containsWake(raw)
         let command = stripWake(raw)
-        let inSession = sessionActive || armedByTap || woke
-        guard inSession else { return }
+        guard sessionActive || armedByTap || woke else { return }
         if (phase == .speaking || phase == .thinking) && command.split(separator: " ").count >= 2 {
             beginBarge()
         }
@@ -250,6 +302,10 @@ final class SessionModel: ObservableObject {
     private func onFinal(_ raw: String) {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !isEcho(text) else { return }
+        let normalized = normalize(text)
+        guard normalized != lastFinal || Date().timeIntervalSince(lastFinalAt) > 1.2 else { return }
+        lastFinal = normalized
+        lastFinalAt = Date()
         let woke = containsWake(text)
         let command = stripWake(text)
         guard sessionActive || armedByTap || woke else { return }
@@ -262,28 +318,40 @@ final class SessionModel: ObservableObject {
     }
 
     private func onEvent(_ ev: [String: Any]) {
+        if let eid = ev["eid"] as? Int { lastEid = max(lastEid, eid) }
         if let turn = ev["turn_id"] as? Int {
             if turn <= droppedThrough { return }
             activeTurn = max(activeTurn, turn)
         }
+
         switch ev["type"] as? String {
-        case "ready", "draft":
+        case "ready":
+            if let sid = ev["session_id"] as? String {
+                sessionID = sid
+                UserDefaults.standard.set(sid, forKey: Self.sessionKey)
+            }
+            applyLanguage(language: ev["conversation_language"] as? String, stt: ev["stt_locale"] as? String, tts: ev["tts_locale"] as? String)
+            draft = TripDraft.parse(ev["draft"])
+        case "language":
+            applyLanguage(language: ev["conversation_language"] as? String, stt: ev["stt_locale"] as? String, tts: ev["tts_locale"] as? String)
+        case "draft":
             draft = TripDraft.parse(ev["draft"])
         case "speech":
             guard let text = ev["text"] as? String, let seq = ev["seq"] as? Int else { return }
             let turn = ev["turn_id"] as? Int ?? activeTurn
-            if captionParts.isEmpty || speechTurnChanged(turn) {
-                captionParts = []
-            }
-            rememberSpeechTurn(turn)
+            let language = (ev["conversation_language"] as? String) ?? conversationLanguage
+            let locale = (ev["tts_locale"] as? String) ?? ttsLocale
+            applyLanguage(language: language, stt: nil, tts: locale)
+            if captionParts.isEmpty || turn != lastSpokenTurn { captionParts = [] }
+            lastSpokenTurn = turn
             phase = .speaking
-            speech.enqueue(text: text, seq: seq, turn: turn)
+            speech.enqueue(text: text, seq: seq, turn: turn, conversationLanguage: language, ttsLocale: locale)
             captionParts.append(text)
             caption = captionParts.joined(separator: " ")
             spokenRecently.append(text)
             if spokenRecently.count > 4 { spokenRecently.removeFirst() }
         case "tool_call":
-            hint = Self.toolHint(ev["name"] as? String)
+            hint = Self.toolHint(ev["name"] as? String, language: conversationLanguage)
         case "state":
             if ev["state"] as? String == "thinking" { phase = .thinking }
             if ev["state"] as? String == "listening", !awaitingListen {
@@ -291,13 +359,13 @@ final class SessionModel: ObservableObject {
             }
         case "turn_done":
             awaitingListen = true
-            speech.onSpeakIdle?()
+            speech.finishTurn((ev["turn_id"] as? Int) ?? activeTurn)
         case "interrupted":
             phase = .listening
         case "confirmed":
             draft.confirmationNumber = ev["confirmation_number"] as? String
             draft.status = "confirmed"
-            hint = "You're booked."
+            hint = localized("booked")
         case "error":
             hint = (ev["message"] as? String) ?? "Something went wrong."
         default:
@@ -305,22 +373,35 @@ final class SessionModel: ObservableObject {
         }
     }
 
-    private var lastSpokenTurn = -1
-    private func speechTurnChanged(_ turn: Int) -> Bool {
-        let changed = turn != lastSpokenTurn
-        return changed
+    private func applyLanguage(language rawLanguage: String?, stt rawSTT: String?, tts rawTTS: String?) {
+        let language = VoiceLocale.language(rawLanguage ?? conversationLanguage)
+        conversationLanguage = language
+        sttLocale = VoiceLocale.canonical(rawSTT, for: language)
+        ttsLocale = VoiceLocale.canonical(rawTTS, for: language)
+        UserDefaults.standard.set(language, forKey: Self.languageKey)
+        speech.setLanguage(conversationLanguage: language, sttLocale: sttLocale, ttsLocale: ttsLocale)
     }
-    private func rememberSpeechTurn(_ turn: Int) { lastSpokenTurn = turn }
 
-    private static func toolHint(_ name: String?) -> String {
-        switch name {
-        case "update_booking_draft": return "Noting that."
-        case "get_trip_context": return "Checking weather and the roads."
-        case "search_vehicles": return "Looking at what's free."
-        case "get_quote": return "Pricing that car."
-        case "create_draft_booking": return "Getting it ready for you."
-        default: return ""
-        }
+    private static func toolHint(_ name: String?, language: String) -> String {
+        let en = ["update_trip": "Noting that.", "get_trip_context": "Checking weather and the roads.",
+                  "search_vehicles": "Looking at what's free.", "get_quote": "Pricing that car.",
+                  "create_draft_booking": "Getting it ready for you."]
+        let de = ["update_trip": "Ich notiere das.", "get_trip_context": "Ich prüfe Wetter und Strecke.",
+                  "search_vehicles": "Ich prüfe die Verfügbarkeit.", "get_quote": "Ich prüfe den Preis.",
+                  "create_draft_booking": "Ich bereite alles vor."]
+        let fr = ["update_trip": "Je le note.", "get_trip_context": "Je vérifie la météo et l'itinéraire.",
+                  "search_vehicles": "Je vérifie les disponibilités.", "get_quote": "Je vérifie le prix.",
+                  "create_draft_booking": "Je prépare votre réservation."]
+        return (language == "de" ? de : language == "fr" ? fr : en)[name ?? ""] ?? ""
+    }
+
+    private func localized(_ key: String) -> String {
+        let copy: [String: [String: String]] = [
+            "en": ["listening": "I'm listening.", "goAhead": "Go ahead.", "micBlocked": "Microphone access is blocked. You can type your trip instead.", "speechUnavailable": "Speech recognition is unavailable. You can type your trip instead.", "languageChanged": "Language updated.", "booked": "You're booked."],
+            "de": ["listening": "Ich höre zu.", "goAhead": "Bitte sprechen Sie weiter.", "micBlocked": "Der Mikrofonzugriff ist gesperrt. Sie können Ihre Reise auch eintippen.", "speechUnavailable": "Die Spracherkennung ist nicht verfügbar. Sie können Ihre Reise auch eintippen.", "languageChanged": "Sprache geändert.", "booked": "Ihre Buchung ist bestätigt."],
+            "fr": ["listening": "Je vous écoute.", "goAhead": "Je vous écoute.", "micBlocked": "L'accès au micro est bloqué. Vous pouvez saisir votre trajet.", "speechUnavailable": "La reconnaissance vocale est indisponible. Vous pouvez saisir votre trajet.", "languageChanged": "Langue mise à jour.", "booked": "Votre réservation est confirmée."],
+        ]
+        return copy[conversationLanguage]?[key] ?? copy["en"]?[key] ?? ""
     }
 
     private func containsWake(_ text: String) -> Bool {
@@ -349,7 +430,7 @@ final class SessionModel: ObservableObject {
     }
 
     private func normalize(_ text: String) -> String {
-        let folded = text.lowercased()
+        let folded = text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current).lowercased()
         let cleaned = folded.unicodeScalars.map { scalar -> Character in
             CharacterSet.alphanumerics.contains(scalar) || scalar == " " ? Character(scalar) : " "
         }
@@ -358,6 +439,8 @@ final class SessionModel: ObservableObject {
     }
 }
 
+/// WebSocket generation guards prevent callbacks from a replaced connection
+/// from reconnecting or delivering a stale event into the current session.
 final class VoiceSocket {
     var onEvent: (([String: Any]) -> Void)?
     var onConnection: ((Bool) -> Void)?
@@ -367,6 +450,7 @@ final class VoiceSocket {
     private var url: URL?
     private var shouldRun = false
     private var reconnecting = false
+    private var connectionGeneration = 0
 
     func connect(_ url: URL) {
         self.url = url
@@ -377,50 +461,65 @@ final class VoiceSocket {
     func send(_ obj: [String: Any]) {
         guard JSONSerialization.isValidJSONObject(obj),
               let data = try? JSONSerialization.data(withJSONObject: obj),
-              let text = String(data: data, encoding: .utf8) else { return }
-        task?.send(.string(text)) { [weak self] error in
-            if error != nil { self?.reconnectSoon() }
+              let text = String(data: data, encoding: .utf8),
+              let task else { return }
+        let generation = connectionGeneration
+        task.send(.string(text)) { [weak self, weak task] error in
+            guard error != nil, let self, task === self.task, generation == self.connectionGeneration else { return }
+            self.reconnectSoon(for: generation)
         }
     }
 
     private func open() {
         guard let url, shouldRun else { return }
+        connectionGeneration += 1
+        let generation = connectionGeneration
         task?.cancel(with: .goingAway, reason: nil)
         let configuration = URLSessionConfiguration.default
         configuration.waitsForConnectivity = true
-        let session = URLSession(configuration: configuration)
-        self.session = session
-        let task = session.webSocketTask(with: url)
-        self.task = task
-        task.resume()
-        DispatchQueue.main.async { self.onConnection?(true) }
-        receive()
+        let nextSession = URLSession(configuration: configuration)
+        let nextTask = nextSession.webSocketTask(with: url)
+        session = nextSession
+        task = nextTask
+        nextTask.resume()
+        DispatchQueue.main.async { [weak self] in
+            guard self?.connectionGeneration == generation else { return }
+            self?.onConnection?(true)
+        }
+        receive(on: nextTask, generation: generation)
     }
 
-    private func receive() {
-        task?.receive { [weak self] result in
-            guard let self else { return }
+    private func receive(on task: URLSessionWebSocketTask, generation: Int) {
+        task.receive { [weak self, weak task] result in
+            guard let self, let task, task === self.task, generation == self.connectionGeneration else { return }
             switch result {
             case .success(let message):
                 if case .string(let text) = message,
                    let data = text.data(using: .utf8),
                    let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                    DispatchQueue.main.async { self.onEvent?(obj) }
+                    DispatchQueue.main.async { [weak self] in
+                        guard self?.connectionGeneration == generation else { return }
+                        self?.onEvent?(obj)
+                    }
                 }
-                self.receive()
+                self.receive(on: task, generation: generation)
             case .failure:
-                DispatchQueue.main.async { self.onConnection?(false) }
-                self.reconnectSoon()
+                DispatchQueue.main.async { [weak self] in
+                    guard self?.connectionGeneration == generation else { return }
+                    self?.onConnection?(false)
+                }
+                self.reconnectSoon(for: generation)
             }
         }
     }
 
-    private func reconnectSoon() {
-        guard shouldRun, !reconnecting else { return }
+    private func reconnectSoon(for generation: Int) {
+        guard shouldRun, !reconnecting, generation == connectionGeneration else { return }
         reconnecting = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
-            self?.reconnecting = false
-            self?.open()
+            guard let self, self.connectionGeneration == generation else { return }
+            self.reconnecting = false
+            self.open()
         }
     }
 }
