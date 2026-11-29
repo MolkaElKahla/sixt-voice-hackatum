@@ -559,10 +559,13 @@
     el.setAttribute("role", "status");
     const simulated = ev.simulated || ev.data?.simulated;
     const move = (ev.actions || []).find((a) => a.id === "shift_pickup" && a.pickup_at);
+    const booked = ev.kind === "booking_confirmed";
     const buttons = [];
     if (move) {
       buttons.push(`<button type="button" class="moment-yes" data-say="Yes, please move my pickup to ${esc(hhmm(move.pickup_at))}.">Yes, move pickup to ${esc(hhmm(move.pickup_at))}</button>`);
       buttons.push(`<button type="button" class="moment-no" data-say="No, keep my pickup time as it is.">Keep it</button>`);
+    } else if (booked) {
+      buttons.push(`<a class="moment-yes" href="/trip">Open My journey</a>`);
     } else if (ev.kind === "pickup_guidance") {
       buttons.push(`<a class="moment-yes" href="/trip#find">Find my car</a>`);
     }
@@ -595,6 +598,9 @@
         document.getElementById("moment")?.remove();
       }
       if (ev.type === "notification") showMoment(ev);
+      if (ev.type === "confirmed") showMoment({ kind: "booking_confirmed", title: "You're booked", simulated: !!ev.simulated,
+        body: ev.simulated ? "Your reservation is confirmed as a simulated demo reservation. Check-in, pickup and return are one tap away."
+          : "Your reservation is confirmed. Check-in, pickup guidance, your digital key and return are all in My journey." });
       if (ev.type === "turn_started") delete document.body.dataset.decision;
       if (ev.type === "offers" && (ev.offers || []).length && !scrolledToCars) {
         scrolledToCars = true;

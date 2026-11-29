@@ -208,6 +208,7 @@ body:has(.wrap) .round { background:rgba(16,16,19,.65); border-color:rgba(255,25
   body:has(.wrap) .bnav { bottom:calc(10px + env(safe-area-inset-bottom)); }
 }
 </style>
+<link rel="stylesheet" href="/static/journey.css" />
 </head>
 <body>
 <div class="aurora"></div>
@@ -317,7 +318,7 @@ const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
 const readStorage=(key,fallback=null)=>{try{return JSON.parse(localStorage.getItem(key)||'null')??fallback}catch(_){return fallback}};
 const B=readStorage('sixt-booking');
 let D=B?{...B,status:B.status||'confirmed',reservation:{simulated:!!B.simulated}}:{offer:{},status:'collecting'};
-const sessionId=localStorage.getItem('sixt-session-id');
+const sessionId=new URLSearchParams(location.search).get('demo')==='1'?null:localStorage.getItem('sixt-session-id'); /* ?demo=1: deterministic simulated journey, never the live session */
 let liveJourney=null;
 const progressKey=`sixt-trip-progress:${sessionId||'demo'}`;
 const state=Object.assign({lic:0,id:0,agr:0,insp:0,unlock:0,hand:0},readStorage(progressKey,{}));
@@ -557,5 +558,7 @@ $('#startHand').onclick=openHand;$('#handClose').onclick=closeHand;
 render();
 if(location.hash)show(location.hash.slice(1));
 </script>
+<script src="/static/journey-art.js"></script>
+<script src="/static/journey.js"></script>
 </body>
 </html>
