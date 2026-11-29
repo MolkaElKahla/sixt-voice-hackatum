@@ -1479,3 +1479,21 @@ body[data-phase] { padding-bottom: 0; }
    keyboard scrolling are unchanged). */
 html { scrollbar-width: none; -ms-overflow-style: none; }
 html::-webkit-scrollbar, body::-webkit-scrollbar { display: none; width: 0; height: 0; }
+
+/* Trip details drawer: the actions (Confirm, Start a new journey) stay pinned to the bottom edge of the drawer, so they
+   are always in view however long the booking details are, and the reset is a clearly visible button. */
+.ticket-drawer .ticket-bottom {
+  position: sticky; bottom: -20px; z-index: 2;
+  margin: 18px -22px -20px; padding: 14px 22px 20px;
+  background: linear-gradient(180deg, rgba(9,10,12,0), rgba(9,10,12,.96) 22px);
+  border-top: 1px solid rgba(255,255,255,.075);
+}
+.ticket-drawer .ticket-bottom .ghost {
+  display: block; width: 100%; margin: 10px 0 0; padding: 11px 14px;
+  color: #ece9e8; font-size: 12px; font-weight: 600; letter-spacing: .02em;
+  border: 1px solid rgba(255,255,255,.2); border-radius: 12px; background: rgba(255,255,255,.04);
+}
+.ticket-drawer .ticket-bottom .ghost:hover { border-color: rgba(255,95,0,.55); color: #fff; background: rgba(255,95,0,.1); }
+@media (max-width: 600px) { .ticket-drawer .ticket-bottom { margin: 18px -17px -20px; padding: 14px 17px 20px; } }
+/* While the Trip details drawer (a modal) is open, the floating voice dock must not sit on top of its actions. */
+body.trip-brief-open .voice-control-dock { opacity: 0; pointer-events: none; transition: opacity .2s ease; }

@@ -201,6 +201,12 @@ async def scenario(cdp, shots: Path | None) -> None:
     await cdp.js("document.getElementById('confirm').click(); true")
     check("confirmation works from the drawer", await cdp.until("__events.some(e => e.type === 'confirmed')", 40))
     check("drawer reflects the confirmed state", await cdp.until("document.getElementById('pill').textContent.trim() === 'Booked'", 15))
+    check("'Start a new journey' is on screen and unobstructed after a booking (not buried below the fold)", await cdp.js(
+        "(() => { const r = document.getElementById('reset'), b = r.getBoundingClientRect(), t = document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2);"
+        " return b.top >= 0 && b.bottom <= innerHeight && (t === r || r.contains(t)); })()"))
+    await cdp.js("document.getElementById('reset').click(); true")
+    check("clicking it clears the finished booking so a new one can start", await cdp.until(
+        "document.getElementById('pill').textContent.trim() !== 'Booked' && !!document.querySelector('#card-body .empty-state') && document.getElementById('confirm').disabled", 15))
     await cdp.call("Input.dispatchKeyEvent", type="keyDown", key="Escape", code="Escape", windowsVirtualKeyCode=27)
     await cdp.call("Input.dispatchKeyEvent", type="keyUp", key="Escape", code="Escape", windowsVirtualKeyCode=27)
     check("Escape closes the drawer", await cdp.until("document.getElementById('trip-brief').hidden", 10))
