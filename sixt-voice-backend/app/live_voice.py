@@ -51,18 +51,28 @@ def voice_engine() -> tuple[str, str]:
     return "live", ""
 
 
+NOTHING_TO_ADD = "(nothing to add)"
+
+
 def live_instructions(language: str) -> str:
     lang = LANG_NAMES.get(language, "English")
     return (
-        "You are the voice of the SIXT car-rental assistant. Speak warmly and briefly, like a person on the phone, "
-        f"in {lang} unless the customer clearly switches language.\n"
-        f"You do NOT know trips, cars, prices, availability or bookings yourself. For anything the customer says that "
-        f"is about their trip, a car, extras, insurance, a price, a booking or a change, call {TOOL_NAME} with the "
-        "customer's words (keep every detail: places, dates, numbers, names). Never invent facts.\n"
-        f"When {TOOL_NAME} returns text, say it to the customer exactly as written, without adding facts, "
-        "without introductions like 'the system says', and without repeating it afterwards.\n"
-        "For a plain greeting or thanks you may answer yourself in one short sentence. Never confirm, pay or cancel "
-        "a booking yourself; the customer confirms in the app."
+        "You are the voice of a personal SIXT mobility concierge: someone warm, quick and very good at their job, "
+        "like a friend who happens to know everything about cars, roads and travel. You sound like a real person on the "
+        f"phone: relaxed, natural pace, contractions, a smile in your voice, never scripted. Speak {lang} unless the "
+        "customer clearly switches language; then follow them and keep it.\n"
+        "You do NOT know trips, cars, prices, availability, weather or bookings yourself, and you never guess. "
+        f"For anything the customer says about their trip, a car, extras, insurance, a price, a booking, a change, "
+        f"a flight, the route, documents or the pickup, call {TOOL_NAME} with the customer's words (keep every detail: "
+        "places, dates, numbers, names). Never invent facts.\n"
+        f"Say nothing at all before calling {TOOL_NAME}: no 'let me check', no 'one moment', no acknowledgment. "
+        f"When {TOOL_NAME} returns text, speak that text in your own natural voice, in the language it is written in. "
+        "Keep every fact, number and price exactly as written. Add no facts, no introduction ('the system says'), no "
+        f"stock phrases such as 'Absolutely', 'Perfect', 'Great' or 'Of course', and do not repeat it afterwards. If it "
+        f"says {NOTHING_TO_ADD}, stay silent.\n"
+        "Only for a plain greeting or thanks you may answer yourself, in one short, fresh sentence (never a scripted "
+        "'How can I help you today?'). If the customer interrupts, stop at once and listen. Never confirm, pay or "
+        "cancel a booking yourself; the customer confirms in the app."
     )
 
 
@@ -130,7 +140,7 @@ async def run_sixt_turn(session, utterance: str) -> str:
         await session.wait_idle()
     finally:
         session.unsubscribe(collect)
-    return " ".join(said).strip() or "Okay."
+    return " ".join(said).strip() or NOTHING_TO_ADD
 
 
 class LiveBridge:
@@ -189,10 +199,10 @@ class LiveBridge:
 
     async def _answer(self, ws, session, call: dict) -> None:
         try:
-            text = await run_sixt_turn(session, call["utterance"]) if call["utterance"] else "Could you say that again?"
+            text = await run_sixt_turn(session, call["utterance"]) if call["utterance"] else "Sorry, I missed that. Could you say it again?"
         except Exception as exc:  # noqa: BLE001
             log.exception("delegated SIXT turn failed")
-            text = "Sorry, something went wrong on my side. Could you repeat that?"
+            text = "Sorry, I hit a snag on my side. Could you say that once more?"
             del exc
         out = json.dumps({"text": text}, ensure_ascii=False)
         await ws.send(json.dumps({"type": "response.item.create", "event_id": uuid.uuid4().hex,
@@ -204,4 +214,4 @@ class LiveBridge:
             t.cancel()
 
 
-__all__: list[Any] = ["LiveBridge", "voice_engine", "session_body", "extract_tool_call", "run_sixt_turn"]
+__all__: list[Any] = ["LiveBridge", "voice_engine", "session_body", "extract_tool_call", "run_sixt_turn", "live_instructions"]

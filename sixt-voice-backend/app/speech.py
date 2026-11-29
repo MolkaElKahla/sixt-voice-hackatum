@@ -149,54 +149,90 @@ def for_tts(text: str, language: str = "en") -> str:
     return t
 
 
-OPENER_PROMPT = """You are the voice of a premium, discreet SIXT concierge. The customer just spoke; a colleague
-will answer them in detail right after you. Say only the first few words a great human concierge would say
-while they start working: ONE short spoken reaction, 2 to 8 words, warm and natural, like a friend.
-REACT, don't restate: never repeat what they said (no "a BMW for you and your dog"). The colleague will not
-repeat your words, so keep it to a human reaction ("Oh nice, Florence." / "Sure, on it." / "Lovely.").
+OPENER_PROMPT = """You are the instant voice of a warm, sharp, personal SIXT concierge. The customer just spoke; a colleague
+answers them properly right after you, so you only fill the first half-second like a real person would.
+Output ONE short spoken reaction (2 to 7 words), or output exactly NONE.
+Say NONE unless a real person would genuinely react to what was just said: a plan that sounds fun, a hassle, a
+worry, a correction, good news. Plain information, short answers (yes, no, a date, a place) and anything you would
+only answer with "okay" get NONE.
+React, don't restate. Never repeat their details back (no "a BMW for you and your dog"). You may react to a place or
+a mood ("Sicily, nice.", "Ah, that's annoying.", "Ha, fair enough.", "That sounds like a proper trip.").
+Never use stock acknowledgments: no Perfect, Great, Absolutely, Of course, Certainly, Got it, Sure, No problem,
+Sounds good, Okay. Never repeat or paraphrase a reaction from earlier in the conversation. Make it sound different
+each time.
 Never: questions, numbers, prices, car models, dates or times, availability, "booked", "reserved", "confirmed",
-"noted", "sounds perfect", "great choice", greetings, or the word "I'll". Match the customer's language.
-If they just say yes, no or thanks: one or two words, like "Perfect." or "Of course."
-Never assume anything they did not say (no "he"/"she" for a pet or person, no guesses about the trip).
-Examples:
-- Italy with my boyfriend and my dog, only BMW -> "Oh, lovely."
-- Munich Airport, heading to Florence -> "Sounds good."
-- Take it and add cross-border and unlimited km -> "Perfect, let's get that ready."   (only acknowledge)
-- My flight lands late -> "No problem at all."
+"noted", greetings, or the word "I'll". Never assume anything they did not say (no "he"/"she" for a pet or person).
+Match the customer's language.
 """
 
 _OPENER_BLOCK = re.compile(r"\d|€|\?|\b(booked|reserved|confirmed|available|cost|price|euro|noted|i'll|i will)\b", re.I)
+# Stock acknowledgments make an assistant sound scripted. They are never spoken as the fast opener.
+_STOCK_ACK = re.compile(
+    r"^\W*(absolutely|perfect|great|of course|certainly|got it|sure thing|sure|no problem|no worries|sounds (good|great|perfect)|"
+    r"okay|ok|alright|all right|understood|will do|excellent|wonderful|"
+    r"parfait|d'accord|bien sûr|entendu|absolument|super|"
+    r"natürlich|gern|gerne|alles klar|verstanden|klar|perfekt|in ordnung|selbstverständlich)\b", re.I)
 _QUESTION = re.compile(r"\?\s*$|^\s*(what|how|where|when|which|who|why|can|could|do|does|is|are|will|should|"
                        r"was|wie|wo|wann|welche|kann|muss|brauche ich|quel|quelle|où|quand|comment|qui|pourquoi|"
                        r"peux|pouvez|est-ce)\b", re.I)
+# Neutral lookup bridges for questions (a fast model must never answer them: it would guess facts). Several
+# variants per language; the pool rotates so the same line is never spoken twice in a row.
 QUESTION_OPENERS = {
     "en": "Let me check that for you.",
     "de": "Einen Moment, ich schaue nach.",
     "fr": "Un instant, je vérifie cela.",
 }
+QUESTION_OPENER_POOL = {
+    "en": ["Let me check that for you.", "Good question, let me look.", "Let me have a look."],
+    "de": ["Einen Moment, ich schaue nach.", "Gute Frage, ich sehe kurz nach.", "Ich schaue mal nach."],
+    "fr": ["Un instant, je vérifie cela.", "Bonne question, je regarde.", "Je regarde ça."],
+}
 
 
 def is_question(user_text: str) -> bool:
-    """Questions get a neutral canned opener: a fast model must never answer them (it would guess facts)."""
+    """Questions get a neutral lookup bridge: a fast model must never answer them (it would guess facts)."""
     return bool(_QUESTION.search(user_text or ""))
 
 
-def opener_messages(prev_assistant: str, user_text: str, language: str = "en") -> list[dict]:
+def question_opener(language: str, turn_no: int = 0) -> str:
+    pool = QUESTION_OPENER_POOL.get(normalize_language(language)) or QUESTION_OPENER_POOL["en"]
+    return pool[turn_no % len(pool)]
+
+
+def opener_wanted(user_text: str, turn_no: int, last_opener_turn: int | None) -> bool:
+    """Should the fast front-end speak at all this turn?
+
+    A person does not react to every sentence: short answers ("yes", "Friday", "Munich") get no opener, and
+    two turns in a row never both start with one. The main model then simply answers.
+    """
+    words = re.findall(r"\w+", user_text or "")
+    if len(words) < 5:
+        return False
+    if last_opener_turn is not None and turn_no - last_opener_turn < 2:
+        return False
+    return True
+
+
+def opener_messages(prev_assistant: str, user_text: str, language: str = "en", recent_openers: list[str] | None = None) -> list[dict]:
     ctx = f"The concierge last said: {prev_assistant[-300:]}\n" if prev_assistant else ""
+    used = f"Reactions already used (do not reuse or echo): {' | '.join(recent_openers[-4:])}\n" if recent_openers else ""
     lang_name = {"en": "English", "de": "German (formal Sie)", "fr": "French"}.get(normalize_language(language), "English")
     return [{"role": "system", "content": OPENER_PROMPT + f"\nReply in {lang_name} only."},
-            {"role": "user", "content": f"{ctx}The customer now says: {user_text}"}]
+            {"role": "user", "content": f"{ctx}{used}The customer now says: {user_text}"}]
 
 
-def safe_opener(text: str) -> str | None:
-    """One clean sentence or nothing. Anything that could be a (hallucinated) fact is dropped."""
+def safe_opener(text: str, recent_openers: list[str] | None = None) -> str | None:
+    """One clean sentence or nothing. Facts, stock acknowledgments and repeats are dropped."""
     t = re.sub(r"[\"“”„]", "", text or "")
     t = re.sub(r"\s+", " ", _MD.sub("", t)).strip()
-    if not t:
+    if not t or t.upper().strip(" .!") == "NONE":
         return None
     m = re.match(r"(.+?[.!…])(\s|$)", t)
     t = m.group(1) if m else t
-    if _OPENER_BLOCK.search(t) or len(t.split()) > 18:
+    if _OPENER_BLOCK.search(t) or len(t.split()) > 18 or _STOCK_ACK.match(t):
+        return None
+    norm = re.sub(r"\W+", " ", t.lower()).strip()
+    if any(norm == re.sub(r"\W+", " ", r.lower()).strip() for r in (recent_openers or [])):
         return None
     return t
 

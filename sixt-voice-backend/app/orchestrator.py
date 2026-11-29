@@ -54,7 +54,6 @@ from .listener import ListenerAgent
 from .models import TripState
 from .prompt import DEFAULT_PROFILE, build_mcp_system_prompt, build_system_prompt
 from .speech import (
-    QUESTION_OPENERS,
     STT_LOCALES,
     TTS_LOCALES,
     SpeechChunker,
@@ -62,6 +61,8 @@ from .speech import (
     is_question,
     normalize_language,
     opener_messages,
+    opener_wanted,
+    question_opener,
     safe_opener,
 )
 from .tools import PARALLEL_SAFE, SLOW_TOOLS, TOOL_PHASE, ToolRuntime
@@ -76,7 +77,7 @@ FILLERS = {
     "configure_booking": ["Putting the final details together."],
 }
 PROGRESS = ["Just comparing the options.", "Nearly there.", "One more second."]
-ACKS = ["One moment.", "Okay, one second.", "Sure, one moment."]
+ACKS = ["One moment.", "Give me a second.", "Just a second."]
 FALLBACK_SPEECH = "Sorry, I lost the connection for a second. Could you say that again?"
 LOCALIZED_FALLBACK = {
     "en": FALLBACK_SPEECH,
@@ -89,9 +90,9 @@ LOCALIZED_PROGRESS = {
     "fr": ["Je compare encore les options.", "Presque terminé.", "Encore un instant."],
 }
 LOCALIZED_ACKS = {
-    "en": ["One moment.", "Okay, one second.", "Sure, one moment."],
-    "de": ["Einen Moment.", "Okay, einen Moment.", "Natürlich, einen Moment."],
-    "fr": ["Un instant.", "D'accord, un instant.", "Bien sûr, un instant."],
+    "en": ["One moment.", "Give me a second.", "Just a second."],
+    "de": ["Einen Moment.", "Gleich da.", "Nur einen Augenblick."],
+    "fr": ["Un instant.", "Une seconde.", "Je regarde ça."],
 }
 
 
@@ -163,15 +164,16 @@ def localize_notification(notification: dict, language: str) -> dict:
         }
         if kind == "flight_delay":
             text = (
-                f"Ihr Flug hat {data.get('delay_min', '')} Minuten Verspätung. "
-                + ("Ihre Abholzeit kann angepasst werden." if data.get("pickup_conflict") else "Ihre Abholzeit passt weiterhin.")
+                f"Kurzer Hinweis, mit simulierten Demo-Flugdaten: Ihr Flug hat etwa {data.get('delay_min', '')} Minuten Verspätung. "
+                + ("Ihre Abholzeit lässt sich anpassen. Ich ändere nichts, solange Sie nicht zustimmen."
+                   if data.get("pickup_conflict") else "Ihre Abholzeit passt weiterhin.")
             )
             title = "Flug verspätet"
         elif kind == "pickup_guidance":
             a = data.get("assignment") or {}
             text = (
                 f"Willkommen bei {((data.get('station') or {}).get('title') or 'SIXT')}. Ihr Fahrzeug steht in "
-                f"{a.get('parking')}, auf Platz {a.get('spot')}, Kennzeichen {a.get('plate')}. Den Schlüssel erhalten Sie am SIXT-Schalter."
+                f"{a.get('parking')}, auf Platz {a.get('spot')}, Kennzeichen {a.get('plate')}. Platz und Kennzeichen sind simulierte Demo-Daten. Den Schlüssel erhalten Sie am SIXT-Schalter."
                 if a
                 else "Willkommen bei SIXT. Der genaue Stellplatz wird Ihnen am Schalter zugewiesen."
             )
@@ -198,15 +200,16 @@ def localize_notification(notification: dict, language: str) -> dict:
         }
         if kind == "flight_delay":
             text = (
-                f"Votre vol a {data.get('delay_min', '')} minutes de retard. "
-                + ("Votre prise en charge peut être décalée." if data.get("pickup_conflict") else "Votre heure de prise en charge convient toujours.")
+                f"Petite alerte, avec des données de vol simulées pour la démo : votre vol a environ {data.get('delay_min', '')} minutes de retard. "
+                + ("Votre prise en charge peut être décalée. Je ne change rien sans votre accord."
+                   if data.get("pickup_conflict") else "Votre heure de prise en charge convient toujours.")
             )
             title = "Vol retardé"
         elif kind == "pickup_guidance":
             a = data.get("assignment") or {}
             text = (
                 f"Bienvenue chez {((data.get('station') or {}).get('title') or 'SIXT')}. Votre véhicule est dans "
-                f"{a.get('parking')}, place {a.get('spot')}, immatriculation {a.get('plate')}. Vous recevrez la clé au comptoir SIXT."
+                f"{a.get('parking')}, place {a.get('spot')}, immatriculation {a.get('plate')}. La place et la plaque sont des données de démo simulées. Vous recevrez la clé au comptoir SIXT."
                 if a
                 else "Bienvenue chez SIXT. L'emplacement exact vous sera attribué au comptoir."
             )
@@ -282,6 +285,8 @@ class VoiceSession:
             audit=self._audit,
         )
         self._said_recent: deque[str] = deque(maxlen=16)  # sentences already spoken, to avoid repeating ourselves
+        self._openers: deque[str] = deque(maxlen=6)  # fast reactions already spoken (never reuse one)
+        self._last_opener_turn: Optional[int] = None  # a person does not react to every single sentence
         self.listener = ListenerAgent(self)  # extracts trip facts from partial speech in the background
         self.notifications: list[dict] = []
         self.sent_triggers: set[str] = set()
@@ -602,6 +607,8 @@ class VoiceSession:
         self.notifications.clear()
         self.sent_triggers.clear()
         self._said_recent.clear()
+        self._openers.clear()
+        self._last_opener_turn = None
         fresh = TripState()
         for k in TripState.model_fields:  # keep the same object the tools hold
             setattr(self.trip, k, getattr(fresh, k))
@@ -893,7 +900,7 @@ class VoiceSession:
                     await emit(self.trip_event())
 
         opener_model = self.opener_model
-        use_opener = bool(opener_model) and not self.tools.uses_remote_mcp
+        use_opener = bool(opener_model) and not self.tools.uses_remote_mcp             and opener_wanted(user_text, turn_id, self._last_opener_turn)
 
         def date_hint() -> str | None:
             if self.trip.pickup_at:
@@ -908,20 +915,22 @@ class VoiceSession:
             # main model plans and calls tools. Never facts: anything with digits/prices/claims is dropped.
             try:
                 if is_question(user_text):
-                    text = QUESTION_OPENERS.get(language, QUESTION_OPENERS["en"])
+                    text = question_opener(language, turn_id - 1)
                     await asyncio.sleep(0.25)  # let the main model win if it's instant
                 else:
                     text = ""
                     async for ev in self.llm.stream(
-                        opener_messages(prev_assistant or "", user_text, language),
+                        opener_messages(prev_assistant or "", user_text, language, list(self._openers)),
                         [],
                         model=opener_model,
                     ):
                         if ev.kind == "text":
                             text += ev.text
-                    text = safe_opener(text)
+                    text = safe_opener(text, list(self._openers))
                 if text and not real_spoken and ms() < 4000:
                     opener_said["text"] = text
+                    self._openers.append(text)
+                    self._last_opener_turn = turn_id
                     metrics["opener_ms"] = ms()
                     await speak(text, opener=True)
             except asyncio.CancelledError:
@@ -964,6 +973,7 @@ class VoiceSession:
                         opener=use_opener,
                         conversation_language=language,
                         unclear_hint=date_hint(),
+                        recent_said=list(self._said_recent),
                     )
                 )
                 chunker = SpeechChunker(language=language)

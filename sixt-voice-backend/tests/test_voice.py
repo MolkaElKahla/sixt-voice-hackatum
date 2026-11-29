@@ -9,7 +9,7 @@ from helpers import DEMO_1, make_session, run
 def test_safe_opener_blocks_anything_factual():
     assert safe_opener("Lovely, a comfortable BMW for the two of you and your dog.") == \
         "Lovely, a comfortable BMW for the two of you and your dog."
-    assert safe_opener('"Perfect." Then more text.') == "Perfect."
+    assert safe_opener('"Sicily, nice." Then more text.') == "Sicily, nice."
     for bad in ("It's only 76 euros!", "Great, it's available.", "Done, I've booked it.", "Shall I book it?",
                 "€13 more.", "One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen."):
         assert safe_opener(bad) is None, bad

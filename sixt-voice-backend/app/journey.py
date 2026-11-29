@@ -236,12 +236,13 @@ class JourneyService:
                 pickup_str = _fmt_hhmm(trip.pickup_at)
                 suggested_str = _fmt_hhmm(flight.get("suggested_pickup_at"))
                 speak = (
-                    f"Your flight is now expected to land at {arr_str}, "
-                    f"{delay_min} minutes late. Your pickup is at {pickup_str}. Want me to "
-                    f"move it to {suggested_str}?"
+                    f"Quick heads-up, using simulated demo flight data: your flight looks about {delay_min} minutes "
+                    f"late and should land around {arr_str}. Your pickup is set for {pickup_str}, so you'd be paying "
+                    f"for time you can't use. Shall I move it to {suggested_str}? Nothing changes unless you say yes."
                 )
             else:
-                speak = f"Your flight is running {delay_min} minutes late, but your pickup time still works."
+                speak = (f"Your flight looks about {delay_min} minutes late (simulated demo flight data), "
+                         "but your pickup time still works. Nothing to do.")
             actions = (
                 [
                     {
@@ -268,6 +269,8 @@ class JourneyService:
             g = self.pickup_guidance(trip, station)
             st = (station or {}).get("title") or trip.pickup_location
             speak = f"Welcome to {st}. " + g["instruction"]
+            if g.get("assignment"):
+                speak += " The spot and plate are simulated demo data, so follow the SIXT signs for your real car."
             return {
                 "kind": "pickup_guidance",
                 "title": "Your car is ready",
