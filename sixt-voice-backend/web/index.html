@@ -12,23 +12,8 @@
   <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body data-phase="asleep" data-booking-state="collecting">
-  <div class="car-backdrop" aria-hidden="true">
-    <span class="headlight-glow headlight-glow-left"></span>
-    <span class="headlight-glow headlight-glow-right"></span>
-  </div>
-  <div class="aurora" aria-hidden="true"></div>
-  <div class="grain" aria-hidden="true"></div>
-
-  <header class="topbar">
-    <a class="brand" href="/" aria-label="SIXT home">SIXT<span class="brand-dot">.</span></a>
-    <div class="topbar-divider" aria-hidden="true"></div>
-    <span class="product-label">MOBILITY, REIMAGINED</span>
-    <nav class="tabs" aria-label="Main navigation">
-      <a class="tab on" href="/" aria-current="page">Discover</a>
-      <a class="tab" href="/trip">My journey</a>
-    </nav>
-    <p id="conn" class="conn" role="status" aria-live="polite">Connecting</p>
-  </header>
+  <!-- One shared header + BMW background for Discover and My journey (see shell.js). -->
+  <script src="/static/shell.js"></script>
 
   <main class="experience-shell">
     <div class="left">

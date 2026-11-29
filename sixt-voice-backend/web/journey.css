@@ -23,7 +23,7 @@ body:has(.wrap) .bnav button i { font-size: 20px; }
 .jx-sim { display: inline-flex; align-items: center; gap: 6px; font: 800 10px Manrope, sans-serif; letter-spacing: .12em; text-transform: uppercase;
   color: #ffc29f; border: 1px solid rgba(255,153,93,.42); border-radius: 999px; padding: 5px 10px; background: rgba(255,95,0,.07); white-space: nowrap; }
 .jx-sim.live { color: #9bf0be; border-color: rgba(61,220,132,.4); background: rgba(61,220,132,.07); }
-.jx-demo-bar { display: flex; align-items: center; gap: 10px; margin-left: auto; margin-right: 14px; }
+.jx-demo-bar { display: flex; align-items: center; justify-content: flex-end; gap: 10px; margin: 0 0 14px; }
 .jx-demo-bar button { appearance: none; cursor: pointer; border: 1px solid var(--jx-line); background: var(--jx-glass); color: #e8e4e8; font: 700 12px Manrope, sans-serif; padding: 8px 14px; border-radius: 999px; }
 .jx-demo-bar button:hover { border-color: rgba(255,95,0,.5); }
 
@@ -327,3 +327,64 @@ body:has(.wrap) .bnav button i { font-size: 20px; }
 
 .jx-key .keycar { --s: 1.3; align-content: center; }
 .jx-key .keycar .jc-stage { aspect-ratio: 7 / 4; }
+
+
+/* ==========================================================================
+   My journey inside the shared application frame.
+   The header and the BMW background come from shell.js + style.css (identical to Discover). Here only the page frame
+   is aligned to Discover (same margins and content width) and the cards become dark translucent surfaces so every
+   text stays readable while the car remains visible around them.
+   ========================================================================== */
+body:has(.wrap) { background: #050607; padding-bottom: 0; }
+body:has(.wrap) .wrap {
+  position: relative; z-index: 3;
+  width: min(1600px, 100%); max-width: none; margin: 0 auto;
+  padding: 34px clamp(24px, 5vw, 76px) 64px;
+}
+@media (max-width: 900px) { body:has(.wrap) .wrap { padding: 26px 18px 56px; } }
+@media (max-width: 600px) { body:has(.wrap) .wrap { padding: 18px 12px 48px; } }
+
+/* Dark translucent surfaces with a subtle border: calm blur, no bright glass over the headlights. */
+body:has(.wrap) .card.glass,
+body:has(.wrap) .jx-card {
+  background: linear-gradient(145deg, rgba(7, 8, 11, .88), rgba(7, 8, 11, .76));
+  border: 1px solid rgba(255, 255, 255, .095);
+  backdrop-filter: blur(28px) saturate(1.04); -webkit-backdrop-filter: blur(28px) saturate(1.04);
+  box-shadow: 0 24px 70px rgba(0, 0, 0, .34), inset 0 1px 0 rgba(255, 255, 255, .04);
+}
+body:has(.wrap) #v-trip > .card:nth-of-type(1),
+body:has(.wrap) .jx-next {
+  background: radial-gradient(520px 200px at 88% 0%, rgba(255, 95, 0, .13), transparent 72%),
+              linear-gradient(145deg, rgba(7, 8, 11, .9), rgba(7, 8, 11, .78));
+}
+body:has(.wrap) .jx-next { border-color: rgba(255, 95, 0, .3); }
+body:has(.wrap) .jx-note { background: rgba(0, 0, 0, .34); }
+/* the page headings sit directly on the photograph: keep them crisp */
+body:has(.wrap) .wrap h1 { text-shadow: 0 2px 24px rgba(0, 0, 0, .55); }
+body:has(.wrap) .wrap .lead, body:has(.wrap) .wrap .overline { text-shadow: 0 1px 14px rgba(0, 0, 0, .6); }
+/* Second-level navigation: the journey stages (Trip / Find car / Digital key / Return). An underlined tab row at the top of
+   the journey content, visibly a different control from the global Discover | My journey pill, and in the page flow so it
+   can never cover the timeline. Same element, same handlers, same data-v targets. */
+body:has(.wrap) .bnav {
+  position: static; left: auto; bottom: auto; transform: none; z-index: auto;
+  display: flex; gap: 4px; width: 100%; max-width: none; margin: 0 0 26px; padding: 0;
+  border: 0; border-bottom: 1px solid rgba(255, 255, 255, .1); border-radius: 0; background: none; box-shadow: none;
+  backdrop-filter: none; -webkit-backdrop-filter: none; overflow-x: auto; scrollbar-width: none;
+}
+body:has(.wrap) .bnav::-webkit-scrollbar { display: none; }
+body:has(.wrap) .bnav button {
+  flex: 0 0 auto; display: inline-flex; align-items: center; gap: 9px; padding: 13px 20px 14px; margin-bottom: -1px;
+  border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; box-shadow: none;
+  color: #a39ea4; font: 600 13px "DM Sans", sans-serif; letter-spacing: .01em;
+}
+body:has(.wrap) .bnav button i { display: inline; margin: 0; font-size: 16px; }
+body:has(.wrap) .bnav button:hover { color: #fff; }
+body:has(.wrap) .bnav button.on { background: none; box-shadow: none; color: #ffb38b; border-bottom-color: var(--orange); }
+body:has(.wrap) .bnav button.done::after { top: 8px; right: 5px; }
+@media (max-width: 600px) {
+  body:has(.wrap) .bnav { margin-bottom: 20px; }
+  body:has(.wrap) .bnav button { flex: 1 1 0; flex-direction: column; gap: 3px; padding: 10px 4px 11px; font-size: 11px; justify-content: center; }
+}
+
+/* The proactive reminder toast no longer needs to clear a bottom bar on phones. */
+@media (max-width: 600px) { .moment { bottom: 14px; } }

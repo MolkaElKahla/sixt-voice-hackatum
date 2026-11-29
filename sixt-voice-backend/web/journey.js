@@ -930,7 +930,8 @@
       const bar = document.createElement("div");
       bar.className = "jx-demo-bar";
       bar.innerHTML = '<span class="jx-sim">Demo journey</span><button type="button" id="jxReset">Reset demo</button>';
-      $q(".topbar").insertBefore(bar, $q(".topbar .tabs"));
+      // The global header is shared with Discover and must stay identical, so the demo notice lives in the page content.
+      $q(".wrap").prepend(bar);
       $q("#jxReset").onclick = resetJourney;
     }
     loadPhoto();

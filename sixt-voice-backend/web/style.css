@@ -759,8 +759,6 @@ body:has(.wrap) {
   padding-bottom: 112px;
   background: #09090b;
 }
-body:has(.wrap) .topbar { max-width:1440px; padding:24px 48px 0; }
-body:has(.wrap) .tabs { margin-left:auto; }
 .wrap { width:min(1440px,100%); max-width:none; margin:0 auto; padding:48px 48px 120px; }
 .wrap h1 { font-family:Manrope,sans-serif; font-size:clamp(38px,5vw,58px); line-height:1; letter-spacing:-.07em; font-weight:600; margin:0 0 10px; }
 .wrap .lead { max-width:60ch; color:#9b979f; font-size:13px; line-height:1.6; margin:0 0 24px; }
@@ -836,14 +834,12 @@ body:has(.wrap) .tabs { margin-left:auto; }
 .pillb b { font-family:Manrope,sans-serif; font-size:24px; }
 .round { background:rgba(16,16,19,.65); border-color:rgba(255,255,255,.22); }
 @media (max-width:900px) {
-  body:has(.wrap) .topbar { padding:18px 22px 0; }
   .wrap { padding:34px 22px 120px; }
   #v-trip.view.on { grid-template-columns:1fr; }
   #v-trip > .card:nth-of-type(n) { grid-column:1/-1; }
   #v-trip > .card:nth-of-type(1) { padding:22px; }
 }
 @media (max-width:600px) {
-  body:has(.wrap) .topbar { padding:18px 17px 0; }
   .wrap { padding:28px 15px 116px; }
   .wrap h1 { font-size:39px; }
   .wrap .lead { font-size:11px; margin-bottom:18px; }
@@ -1477,3 +1473,9 @@ body[data-phase] { padding-bottom: 0; }
   #composer { margin-top: 12px; }
   .stage > .trip-brief-toggle { top: 20px; }
 }
+
+/* One frame, pixel-identical on both pages: Discover never scrolls while My journey does, and a classic scrollbar would
+   shift the journey header and content a few pixels sideways. The page scrollbar is hidden on both (wheel, touch and
+   keyboard scrolling are unchanged). */
+html { scrollbar-width: none; -ms-overflow-style: none; }
+html::-webkit-scrollbar, body::-webkit-scrollbar { display: none; width: 0; height: 0; }
