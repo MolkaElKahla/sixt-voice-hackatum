@@ -61,6 +61,7 @@ from .speech import (
     is_question,
     normalize_language,
     opener_messages,
+    is_echo,
     opener_wanted,
     question_opener,
     safe_opener,
@@ -73,8 +74,8 @@ Send = Callable[[dict], Awaitable[None]]
 FILLERS = {
     "search_vehicles": ["Let me check what's available.", "One moment, checking the fleet."],
     "get_trip_context": ["Let me look at the route and the weather."],
-    "select_vehicle": ["I'll hold that car for you."],
-    "configure_booking": ["Putting the final details together."],
+    "select_vehicle": ["One second, getting that ready."],
+    "configure_booking": ["Putting the final numbers together."],
 }
 PROGRESS = ["Just comparing the options.", "Nearly there.", "One more second."]
 ACKS = ["One moment.", "Give me a second.", "Just a second."]
@@ -831,6 +832,8 @@ class VoiceSession:
                     words = {w for w in grounding.tokens(text) if len(w) >= 3}
                     if "?" not in text and len(words) >= 4 and len(words & turn_words) / len(words) >= 0.75:
                         return await drop("recap", text)  # restates what this turn already said
+                    if not self.trip.selected_offer and is_echo(text, user_text.split("\n[speech")[0]):
+                        return await drop("echo", text)  # lists back what the customer just said: add something instead
                     slot = grounding.known_slot_question(text, self.trip)
                     if slot:
                         suppressed.append(slot)

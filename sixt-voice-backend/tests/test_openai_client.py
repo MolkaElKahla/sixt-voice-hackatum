@@ -58,8 +58,8 @@ def test_http_error_becomes_llm_error():
 def test_openai_mode_requires_gateway_settings():
     from app.llm import make_llm
 
-    with pytest.raises(SystemExit, match="LLM_BASE_URL, LLM_MODEL, and LLM_API_KEY"):
-        make_llm(Config(llm_mode="openai"))
+    with pytest.raises(ValueError, match="LLM_BASE_URL"):  # Config validates the gateway URL before make_llm runs
+        Config(llm_mode="openai")
     with pytest.raises(SystemExit, match="LLM_API_KEY"):
         make_llm(Config(llm_mode="openai", llm_base_url="https://gw.test/v1", llm_model="m"))
 

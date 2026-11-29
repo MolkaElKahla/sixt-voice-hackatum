@@ -194,6 +194,26 @@ def is_question(user_text: str) -> bool:
     return bool(_QUESTION.search(user_text or ""))
 
 
+_ECHO_STOP = {"the", "and", "you", "your", "for", "with", "that", "this", "are", "was", "has", "have", "but", "from",
+              "its", "our", "can", "will", "all", "not", "get", "got", "just", "nice", "ich", "und", "der", "die",
+              "das", "mit", "für", "nach", "une", "les", "des", "pour", "avec", "est"}
+
+
+def _content_stems(text: str) -> set[str]:
+    return {w.rstrip("s") for w in re.findall(r"[a-zà-ÿ']+", (text or "").lower()) if len(w) >= 3 and w not in _ECHO_STOP}
+
+
+def is_echo(sentence: str, user_text: str) -> bool:
+    """A statement that merely lists back what the customer just said ("Italy, boyfriend, dog, BMW only").
+    Questions and anything carrying digits (prices, dates, results) are never echoes."""
+    if "?" in sentence or re.search(r"\d", sentence) or len(re.findall(r"\w+", user_text or "")) < 6:
+        return False
+    s = _content_stems(sentence)
+    if len(s) < 4:
+        return False
+    return len(s & _content_stems(user_text)) / len(s) >= 0.6
+
+
 def question_opener(language: str, turn_no: int = 0) -> str:
     pool = QUESTION_OPENER_POOL.get(normalize_language(language)) or QUESTION_OPENER_POOL["en"]
     return pool[turn_no % len(pool)]

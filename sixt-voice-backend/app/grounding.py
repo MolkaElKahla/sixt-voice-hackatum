@@ -456,8 +456,7 @@ def check_datetime(key: str, value: str, ev: Evidence, pickup_at: Optional[str])
     ambiguous = (hit == "ambiguous") and not (hit_cur == "resolved" or hit_old == "resolved")
     if ambiguous:
         phrase = (cur.ambiguous or old.ambiguous or ["that date"])[0]
-        cands = sorted(c for c in (cur.candidates | old.candidates) if c >= today)[:2]
-        opts = " or ".join(f"{x:%a %d %b}" for x in cands) if cands else "a specific day"
+        opts = date_options(cur.candidates | old.candidates, phrase, today)
         return Verdict(True, status="inferred", confidence=0.4, ambiguous=True, in_current=bool(hit_cur),
                        note=f"customer said '{phrase}': could be {opts}. Ask which exact date.")
     if ev.affirmed and not has_time and re.search(r"\d{1,2}(:\d{2})?\s*(am|pm|uhr|h)?|\d{1,2}:\d{2}", fold(ev.prev_assistant)):
@@ -710,14 +709,11 @@ ASK_PATTERNS = {
 }
 
 
-def unclear_date_hint(user_texts: list[str], today: date) -> Optional[str]:
-    """The customer's own words about WHEN are ambiguous ("next Friday", "next week") and nothing pins them."""
-    c = date_cues(" ".join(user_texts[-6:]), today)
-    if not c.ambiguous or c.resolved or c.days_of_month:
-        return None
-    cue = c.ambiguous[0].lower()
-    cands = sorted(x for x in c.candidates if x > today or (x == today and not cue.startswith(("next", "nachst", "naechst", "prochain"))))
-    # Offer date RANGES (a weekend is Fri-Mon), never single odd days such as "Sun 29 Nov or Mon 30 Nov".
+def date_options(candidates, phrase: str, today: date) -> str:
+    """Readable options for an ambiguous date phrase: date RANGES (a weekend is Fri-Mon), never single odd days
+    such as "Sun 29 Nov or Mon 30 Nov", and never today for a "next ..." phrase."""
+    nxt = phrase.lower().startswith(("next", "nachst", "naechst", "prochain"))
+    cands = sorted(x for x in candidates if x > today or (x == today and not nxt))
     runs: list[list[date]] = []
     for x in cands:
         if runs and (x - runs[-1][-1]).days == 1:
@@ -725,8 +721,17 @@ def unclear_date_hint(user_texts: list[str], today: date) -> Optional[str]:
         else:
             runs.append([x])
     runs = [r for r in runs if len(r) > 1 or r[0].weekday() != 0][:2] or runs[:2]
-    opts = " or ".join(f"{r[0]:%a %d %b}" + (f" to {r[-1]:%a %d %b}" if len(r) > 1 else "") for r in runs)         if runs else "which exact day"
-    return f"customer said '{c.ambiguous[0]}': {opts}? Ask which exact date before anything else."
+    if not runs:
+        return "a specific day"
+    return " or ".join(f"{r[0]:%a %d %b}" + (f" to {r[-1]:%a %d %b}" if len(r) > 1 else "") for r in runs)
+
+
+def unclear_date_hint(user_texts: list[str], today: date) -> Optional[str]:
+    """The customer's own words about WHEN are ambiguous ("next Friday", "next week") and nothing pins them."""
+    c = date_cues(" ".join(user_texts[-6:]), today)
+    if not c.ambiguous or c.resolved or c.days_of_month:
+        return None
+    return f"customer said '{c.ambiguous[0]}': {date_options(c.candidates, c.ambiguous[0], today)}? Ask which exact date before anything else."
 
 
 def known_slot_question(sentence: str, trip) -> Optional[str]:
