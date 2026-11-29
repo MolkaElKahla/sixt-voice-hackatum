@@ -211,7 +211,20 @@ async def journey(cdp: CDP, base: str, out: Path, rec: Recorder, pace: float) ->
             "__events.filter(e => e.type==='notification').slice(-1).map(e => e.speak)")})
         await shot(cdp, out / "flight-delay.png")
         await idle(cdp, 60)
-        await say(cdp, "delay-yes", "Yes, please move it.", pace, log)
+        has_card = await cdp.until("!!document.querySelector('#moment .moment-yes[data-say]')", 10)
+        log.append({"step": "consent_card_visible", "visible": has_card})
+        t0 = time.time()
+        await asyncio.sleep(1.5)
+        if has_card:
+            before = await cdp.js("__events.filter(e => e.type==='turn_done').length")
+            await cdp.js("document.querySelector('#moment .moment-yes').click(); true")
+            await cdp.until(f"__events.filter(e => e.type==='turn_done').length > {before}", 150)
+            await idle(cdp, 150)
+        else:
+            await say(cdp, "delay-yes", "Yes, please move it.", pace, log)
+        said = await spoken_in(cdp) or []
+        log.append({"step": "delay-yes", "assistant": said, "seconds": round(time.time() - t0, 1)})
+        print(f"\n[delay-yes via consent card] SIXT: {' '.join(said)}")
         await asyncio.sleep(1.5)
 
         await chapter(cdp, "arrive")

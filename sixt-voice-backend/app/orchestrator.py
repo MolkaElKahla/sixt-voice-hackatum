@@ -702,6 +702,8 @@ class VoiceSession:
         n = self.tools.journey.notification(trigger, self.trip, ctx, station, flight)
         if not n:
             return None
+        shift = next((a for a in (n.get("actions") or []) if a.get("id") == "shift_pickup" and a.get("pickup_at")), None)
+        self.tools.pending_shift = {"pickup_at": shift["pickup_at"]} if shift else None  # proposal only, needs a yes
         n = localize_notification(n, self.conversation_language)
         n = {
             "type": "notification",

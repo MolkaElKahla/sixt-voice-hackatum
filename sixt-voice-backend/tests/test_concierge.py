@@ -1,0 +1,349 @@
+"""The concierge's character: natural voice, no repetition, honest journey moments, consent everywhere."""
+import asyncio
+import json
+import re
+from datetime import date
+
+import pytest
+
+from app.live_voice import NOTHING_TO_ADD, live_instructions, run_sixt_turn
+from app.llm import LLMEvent, ScriptedLLM
+from app.models import TripState
+from app.prompt import DEFAULT_PROFILE, already_told_block, build_system_prompt
+from app.speech import (
+    QUESTION_OPENER_POOL,
+    is_echo,
+    opener_messages,
+    opener_wanted,
+    question_opener,
+    safe_opener,
+)
+from helpers import DEMO_1, DEMO_2, make_session, run, say
+
+STOCK = ["Perfect.", "Great.", "Absolutely!", "Of course.", "Got it.", "Sure thing.", "Okay.", "No problem.",
+         "Sounds good.", "Certainly.", "Parfait.", "Bien sûr.", "D'accord.", "Natürlich.", "Alles klar.", "Perfekt."]
+
+
+# --------------------------------------------------------------------------- the fast acknowledgment
+@pytest.mark.parametrize("stock", STOCK)
+def test_fast_opener_never_speaks_a_stock_acknowledgment(stock):
+    assert safe_opener(stock) is None
+    assert safe_opener(stock + " Let's get that ready.") is None
+
+
+def test_fast_opener_can_stay_silent_and_never_repeats_itself():
+    assert safe_opener("NONE") is None and safe_opener("none.") is None
+    assert safe_opener("Sicily, nice.") == "Sicily, nice."
+    assert safe_opener("Sicily, nice.", ["sicily nice"]) is None  # same reaction twice in a row is scripted
+
+
+def test_fast_opener_does_not_react_to_every_turn():
+    assert not opener_wanted("yes please", 3, None)           # short answers get no opener
+    assert not opener_wanted("Friday at ten", 2, None)
+    plans = "I'm going to Sicily with my boyfriend next month"
+    assert opener_wanted(plans, 1, None)
+    assert not opener_wanted(plans, 2, 1)                     # never two turns in a row
+    assert opener_wanted(plans, 3, 1)
+
+
+def test_fast_opener_prompt_forbids_recaps_and_stock_words_and_sees_earlier_reactions():
+    msgs = opener_messages("", "I'm going to Sicily with my boyfriend", "de", ["Sicily, nice."])
+    system, user = msgs[0]["content"], msgs[1]["content"]
+    assert "NONE" in system and "Never repeat their details" in system and "German" in system
+    assert "Sicily, nice." in user and "do not reuse" in user
+
+
+def test_question_bridge_rotates_and_stays_in_language():
+    for lang, pool in QUESTION_OPENER_POOL.items():
+        assert len(pool) >= 3 and question_opener(lang, 0) != question_opener(lang, 1)
+    assert question_opener("de", 0) == "Einen Moment, ich schaue nach."
+
+
+def test_two_turns_in_a_row_do_not_both_start_with_the_fast_opener():
+    class Fast(ScriptedLLM):
+        def __init__(self):
+            super().__init__(latency=0.6)
+            self.opener_calls = 0
+
+        async def stream(self, messages, tools, model=None):
+            if model == "fast":
+                self.opener_calls += 1
+                yield LLMEvent("text", text=["Ah, nice.", "Ha, fair enough."][self.opener_calls % 2])
+                return
+            async for ev in super().stream(messages, tools):
+                yield ev
+
+    async def go():
+        llm = Fast()
+        s, ev = make_session(llm=llm, latency=0.0)
+        s.opener_model = "fast"
+        await say(s, ev, DEMO_1)
+        first = [e for e in ev if e["type"] == "speech" and e.get("opener")]
+        await say(s, ev, DEMO_2)
+        second = [e for e in ev if e["type"] == "speech" and e.get("opener")]
+        assert len(first) == 1 and not second
+        assert llm.opener_calls == 1  # the fast model was not even asked the second time
+    run(go())
+
+
+# --------------------------------------------------------------------------- no recaps, no repeats
+def test_echo_detector_catches_lists_but_not_answers_questions_or_results():
+    user = "I'm going to Italy next weekend with my boyfriend and my dog. I only drive BMW, something comfortable."
+    assert is_echo("Nice. Italy, boyfriend, dog, and a BMW-only rule.", user)
+    assert not is_echo("Italy sounds like a proper trip, and a roomy BMW is the right call.", user)
+    assert not is_echo("Which weekend do you mean, Dec 4 or Dec 11?", user)
+    assert not is_echo("The BMW 520 Touring is 75.98 euros for the weekend.", user)
+    assert not is_echo("Italy and a dog.", "yes")  # short customer messages are never echoed back as 'recaps'
+
+
+def test_a_recap_sentence_is_dropped_before_it_is_spoken():
+    class Recapper(ScriptedLLM):
+        async def stream(self, messages, tools, model=None):
+            if not any(m.get("role") == "tool" for m in messages):
+                yield LLMEvent("text", text="Nice, Italy, boyfriend, dog, and a BMW-only rule. ")
+            async for ev in super().stream(messages, tools):
+                yield ev
+
+    async def go():
+        s, ev = make_session(llm=Recapper(0.0))
+        said = await say(s, ev, DEMO_1)
+        assert not any("BMW-only rule" in x for x in said)
+        assert any(e["type"] == "guard" and e.get("guard") == "echo" for e in ev)
+        assert said  # the useful part of the reply is still spoken
+    run(go())
+
+
+def test_prompt_remembers_what_was_said_and_what_was_declined():
+    trip = TripState()
+    trip.rejected_recommendations.append("convertible_upgrade")
+    p = build_system_prompt(trip, DEFAULT_PROFILE, {}, "Europe/Berlin",
+                            recent_said=["The BMW 520 Touring looks best.", "Snow is forecast on the Brenner."])
+    assert "ALREADY TOLD" in p and "The BMW 520 Touring looks best." in p and "Snow is forecast on the Brenner." in p
+    assert "convertible_upgrade" in p
+    assert "Do not repeat a vehicle recommendation" in p
+    assert already_told_block([]) == "[] (nothing yet)"
+    assert len(json.loads(already_told_block([f"s{i}" for i in range(20)]))) == 6
+
+
+def test_recent_speech_flows_into_the_next_prompt():
+    class Spy(ScriptedLLM):
+        prompts: list = []
+
+        async def stream(self, messages, tools, model=None):
+            Spy.prompts.append(messages[0]["content"])
+            async for ev in super().stream(messages, tools):
+                yield ev
+
+    async def go():
+        Spy.prompts = []
+        s, ev = make_session(llm=Spy(0.0))
+        said = await say(s, ev, DEMO_1)
+        await say(s, ev, DEMO_2)
+        assert said and any(said[0][:40] in p for p in Spy.prompts[1:])
+    run(go())
+
+
+def test_persona_forbids_stock_openers_recaps_pushiness_and_invented_facts():
+    p = build_system_prompt(TripState(), DEFAULT_PROFILE, {}, "Europe/Berlin")
+    for must in ("Do NOT use stock acknowledgments", "Never recap their sentence", "No pressure, no urgency, no scarcity",
+                 "offer it once", "Never claim access to a calendar that was not shared",
+                 "simulated", "never make one up", "You never confirm or cancel a booking yourself",
+                 "ALSO call get_recommendations", "NEVER INVENT OR ASSUME booking facts"):
+        assert must in p, must
+
+
+def test_persona_keeps_the_language_contract():
+    de = build_system_prompt(TripState(), DEFAULT_PROFILE, {}, "Europe/Berlin", conversation_language="de")
+    assert "Speak in German (de)" in de and "reply ONLY in German" in de and "Sie" in de
+    fr = build_system_prompt(TripState(), DEFAULT_PROFILE, {}, "Europe/Berlin", conversation_language="fr")
+    assert "reply ONLY in French" in fr
+    en = build_system_prompt(TripState(), DEFAULT_PROFILE, {}, "Europe/Berlin")
+    assert "reply ONLY in English" in en
+
+
+def test_opener_rule_is_swapped_in_only_when_a_reaction_was_already_spoken():
+    with_opener = build_system_prompt(TripState(), DEFAULT_PROFILE, {}, "Europe/Berlin", opener=True)
+    without = build_system_prompt(TripState(), DEFAULT_PROFILE, {}, "Europe/Berlin", opener=False)
+    assert "ALREADY been spoken" in with_opener and "ALREADY been spoken" not in without
+    assert "WHEN YOU LOOK SOMETHING UP" in without
+
+
+# --------------------------------------------------------------------------- dates and filler
+def test_ambiguous_weekend_offers_ranges_never_today_or_odd_single_days():
+    from app.grounding import date_options, unclear_date_hint
+
+    hint = unclear_date_hint(["Italy next weekend"], date(2026, 11, 29))  # a Sunday
+    assert "Fri 04 Dec to Mon 07 Dec" in hint and "29 Nov" not in hint and "30 Nov" not in hint
+    assert date_options(set(), "next friday", date(2026, 11, 25)) == "a specific day"
+
+
+def test_at_most_one_filler_per_turn_unless_there_is_a_long_silence():
+    async def go():
+        s, ev = make_session(llm=ScriptedLLM(latency=2.0), latency=0.0, ack_after_ms=300)
+        await say(s, ev, DEMO_1)
+        assert len([e for e in ev if e["type"] == "speech" and e["kind"] == "filler"]) <= 1
+    run(go())
+
+
+# --------------------------------------------------------------------------- GPT-Live layer
+def test_live_voice_has_a_persona_and_no_scripted_filler():
+    t = live_instructions("en")
+    assert "personal SIXT mobility concierge" in t and "never scripted" in t
+    assert "Say nothing at all before calling ask_sixt" in t
+    assert "Never confirm, pay or cancel" in t and "Never invent facts" in t
+    assert NOTHING_TO_ADD in t
+    assert "Okay." not in t
+    assert "German" in live_instructions("de") and "French" in live_instructions("fr")
+
+
+def test_live_turn_with_nothing_to_say_never_invents_an_okay():
+    class Silent:
+        def subscribe(self, fn): pass
+        def unsubscribe(self, fn): pass
+        async def start_turn(self, text): pass
+        async def wait_idle(self): pass
+    assert asyncio.run(run_sixt_turn(Silent(), "hm")) == NOTHING_TO_ADD
+
+
+# --------------------------------------------------------------------------- recommendations are grounded
+def test_convertible_is_suggested_only_with_sunny_weather_evidence():
+    async def go():
+        recs = {}
+        for wx in ("sunny", "snow"):
+            s, ev = make_session(override=wx)
+            await say(s, ev, DEMO_1)
+            await say(s, ev, DEMO_2)
+            r = next(e for e in reversed(ev) if e["type"] == "recommendations")["recommendations"]
+            recs[wx] = {x["id"]: x for x in r}
+        assert "convertible_upgrade" in recs["sunny"] and "convertible_upgrade" not in recs["snow"]
+        conv = recs["sunny"]["convertible_upgrade"]
+        assert conv["requires_consent"] and conv["cost_delta"] is not None  # priced, optional
+        assert conv["evidence"] and conv["context"]
+        assert "winter_equipment" in recs["snow"]  # snow brings the safety suggestion instead
+    run(go())
+
+
+def test_declined_suggestions_do_not_come_back():
+    async def go():
+        s, ev = make_session(override="sunny")
+        await say(s, ev, DEMO_1)
+        await say(s, ev, DEMO_2)
+        assert any(r["id"] == "convertible_upgrade" for e in ev if e["type"] == "recommendations" for r in e["recommendations"])
+        await s.set_recommendation("convertible_upgrade", False)
+        assert "convertible_upgrade" in s.trip.rejected_recommendations
+        ev.clear()
+        s.tools.begin_turn("what else would you suggest", [], "")
+        await s.tools.call("get_recommendations", {})
+        again = [r["id"] for e in s.tools.drain_ui() if e["type"] == "recommendations" for r in e["recommendations"]]
+        assert again and "convertible_upgrade" not in again
+    run(go())
+
+
+# --------------------------------------------------------------------------- the journey continues, honestly
+def _confirmed():
+    async def go():
+        s, ev = make_session()
+        await say(s, ev, DEMO_1)
+        await say(s, ev, DEMO_2)
+        await say(s, ev, "yes")
+        await s.confirm()
+        return s, ev
+    return go
+
+
+def test_flight_delay_is_labelled_simulated_and_changes_nothing_on_its_own():
+    async def go():
+        s, ev = await _confirmed()()
+        before = s.trip.pickup_at
+        n = await s.notify("flight_delayed")
+        assert n["simulated"] and "simulated" in n["speak"].lower()
+        assert "Nothing changes unless you say yes" in n["speak"]
+        assert s.trip.pickup_at == before and s.trip.status == "confirmed"
+        assert any(a["id"] == "shift_pickup" for a in n["actions"])
+    run(go())
+
+
+def test_pickup_moves_only_with_a_yes_to_the_exact_proposed_time_and_stays_labelled_simulated():
+    async def go():
+        s, ev = await _confirmed()()
+        n = await s.notify("flight_delayed")
+        proposed = next(a["pickup_at"] for a in n["actions"] if a["id"] == "shift_pickup")
+        before = s.trip.pickup_at
+
+        s.tools.begin_turn("Hmm, let me think about it", [], n["speak"])
+        res = await s.tools.call("update_trip", {"pickup_at": proposed})
+        assert s.trip.pickup_at == before and "simulated_amendment" not in res      # no yes, no change
+
+        s.tools.begin_turn("Yes, please move it", [], n["speak"])
+        wrong = await s.tools.call("update_trip", {"pickup_at": "2026-12-04T23:00"})
+        assert s.trip.pickup_at == before and "simulated_amendment" not in wrong    # a different time is not what they agreed to
+
+        res = await s.tools.call("update_trip", {"pickup_at": proposed})
+        assert s.trip.pickup_at.startswith(proposed[:16]) and res["simulated_amendment"]["simulated"] is True
+        assert s.trip.status == "confirmed" and s.trip.confirmation_number
+        assert s.trip.reservation["pickup_amendment"]["from"] == before
+        again = await s.tools.call("update_trip", {"pickup_at": "2026-12-05T10:00"})
+        assert "simulated_amendment" not in again                                    # a proposal is single-use
+    run(go())
+
+
+def test_no_other_change_to_a_confirmed_booking_is_possible():
+    async def go():
+        s, ev = await _confirmed()()
+        await s.notify("flight_delayed")
+        s.tools.begin_turn("Yes please", [], "")
+        res = await s.tools.call("update_trip", {"dropoff_at": "2026-12-09T18:00"})
+        assert s.trip.dropoff_at != "2026-12-09T18:00" and not res.get("simulated_amendment")
+    run(go())
+
+
+def test_arrival_labels_the_parking_assignment_as_simulated_and_never_invents_a_spot():
+    async def go():
+        s, ev = await _confirmed()()
+        n = await s.notify("arrived")
+        assert n["data"]["assignment"]["simulated"] and "simulated" in n["speak"].lower()
+        s2, ev2 = make_session(pickup_assignment="none")
+        await say(s2, ev2, DEMO_1)
+        await say(s2, ev2, DEMO_2)
+        await say(s2, ev2, "yes")
+        await s2.confirm()
+        n2 = await s2.notify("arrived")
+        assert n2["data"]["assignment"] is None
+        assert not re.search(r"\d|plate|level", n2["speak"].lower())  # no spot number, level or plate invented
+        assert "assigned at the counter" in n2["speak"]
+        assert "counter" in n2["speak"].lower() or "desk" in n2["speak"].lower()
+    run(go())
+
+
+def test_notifications_are_localized_and_keep_the_simulated_label():
+    async def go():
+        s, ev = await _confirmed()()
+        s.update_language("de", "de-DE", "de-DE")
+        n = await s.notify("flight_delayed")
+        assert "simuliert" in n["speak"].lower()
+        s.update_language("fr", "fr-FR", "fr-FR")
+        n = await s.notify("flight_delayed")
+        assert "simulé" in n["speak"].lower()
+    run(go())
+
+
+def test_no_calendar_claims_without_shared_calendar():
+    p = build_system_prompt(TripState(), DEFAULT_PROFILE, {}, "Europe/Berlin")
+    assert "calendar_events" not in p
+    shared = build_system_prompt(TripState(), DEFAULT_PROFILE, {"calendar_events": [{"title": "Board", "end": "x"}]},
+                                 "Europe/Berlin")
+    assert "1 events shared" in shared and "Board" not in shared
+
+
+# --------------------------------------------------------------------------- the model can never confirm or cancel
+def test_the_model_has_no_confirm_or_cancel_tool_and_confirm_needs_the_final_summary():
+    from app.tools import LLM_TOOL_NAMES
+
+    assert not {n for n in LLM_TOOL_NAMES if "confirm_booking" in n or "cancel" in n.lower()}
+
+    async def go():
+        s, ev = make_session()
+        await say(s, ev, DEMO_1)
+        res = await s.confirm()
+        assert "error" in res and s.trip.status != "confirmed"
+    run(go())

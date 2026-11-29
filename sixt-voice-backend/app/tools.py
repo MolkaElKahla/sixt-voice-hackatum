@@ -162,6 +162,9 @@ class ToolRuntime:
         self.prev_assistant = ""
         self.state_epoch = 0  # bumps whenever search/route-relevant facts change (older tool results go stale)
         self.ui_call = False  # True while applying an explicit selection from the app's UI
+        # A later pickup the concierge proposed after a (simulated) flight delay. It is applied only if the customer
+        # says yes to that exact time; the SIXT MCP has no amend endpoint, so the change is labelled simulated.
+        self.pending_shift: Optional[dict] = None
         self.strict = bool(cfg and getattr(cfg, "llm_mode", "mock") == "openai")  # code-level guards for a real LLM
         self._search_turn: dict[str, int] = {}
         self._shown_search: Optional[str] = None
@@ -243,6 +246,7 @@ class ToolRuntime:
         return asyncio.shield(t)
 
     def reset(self) -> None:
+        self.pending_shift = None
         self._implied_off = set()
         for t in self._bg.values():
             if not t.done():
@@ -350,7 +354,37 @@ class ToolRuntime:
         return ctx
 
     # ------------------------------------------------------------------ tools
+    def _consented_pickup_shift(self, fields: dict) -> Optional[dict]:
+        """After a confirmed booking the only allowed change: the pickup time the concierge proposed because of a
+        flight delay, and only when the customer's own words say yes to it. Never applied silently."""
+        prop = self.pending_shift
+        if not prop or self.trip.status != "confirmed" or self.turn_no == 0 or self.ui_call:
+            return None
+        given = {k: v for k, v in fields.items() if v not in (None, "", [], {}) and k != "confirm_fields"}
+        if set(given) != {"pickup_at"}:
+            return None
+        try:
+            same = datetime.fromisoformat(str(given["pickup_at"]).strip()) == datetime.fromisoformat(prop["pickup_at"])
+        except ValueError:
+            return None
+        if not same or not self._evidence().affirmed:
+            return None
+        old = self.trip.pickup_at
+        self.trip.pickup_at = datetime.fromisoformat(prop["pickup_at"]).strftime("%Y-%m-%dT%H:%M")
+        self.trip.note_slot("pickup_at", self.trip.pickup_at, "confirmed", "customer_confirmed", 1.0, False, None, self.turn_no)
+        amendment = {"from": old, "to": self.trip.pickup_at, "simulated": True,
+                     "source": "journey plan only: the SIXT stage MCP has no amend-booking endpoint"}
+        self.trip.reservation = {**(self.trip.reservation or {}), "pickup_amendment": amendment}
+        self.pending_shift = None
+        self._guard("consent", f"customer agreed to move pickup {old} -> {self.trip.pickup_at} (simulated amendment)")
+        return {"changed": ["pickup_at"], "simulated_amendment": amendment,
+                "say": "Tell the customer the pickup now reads the new time in their journey, that this change is simulated "
+                       "for the demo, and that SIXT's reservation itself is unchanged until the counter confirms."}
+
     async def _t_update_trip(self, **fields):
+        shifted = self._consented_pickup_shift(fields)
+        if shifted is not None:
+            return shifted
         confirm = [str(x) for x in (fields.pop("confirm_fields", None) or [])]
         grounded = self.turn_no > 0 and not self.ui_call
         rejected: list[dict] = []
