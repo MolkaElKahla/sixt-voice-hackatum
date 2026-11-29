@@ -590,11 +590,13 @@
         <div class="jx-kv"><div><small>Distance</small><b>${r ? r.km.toFixed(1) + " km" : "—"}</b></div><div><small>Drive</small><b>${r ? fmtMin(r.min) : "—"}</b></div><div><small>Mode</small><b>${r ? "Car" : "—"}</b></div></div>
         ${r ? `<ul class="jx-steps">${r.steps.map(([t, d]) => `<li><i>➜</i><span>${esc(t)} <small style="color:#8d8993">${esc(d || "")}</small></span></li>`).join("")}</ul>` : '<p class="fine">Tap below. If location is unavailable, a clearly labelled demo route is shown instead.</p>'}
         ${a ? `<p class="fine">On arrival: ${esc(a.walk || "follow the Car Rental signs to the SIXT desk.")}</p>` : ""}
-        <button type="button" class="jx-cta" id="jxShare">${r ? "Update my location" : "📍 Share my location"}</button>
-        <button type="button" class="jx-cta ghost" id="jxDemoRoute">Use demo route</button>
+        ${r ? '<button type="button" class="jx-cta" id="jxToAR">Next: find your car with AR</button>' : ""}
+        <button type="button" class="jx-cta ${r ? "ghost" : ""}" id="jxShare">${r ? "Update my location" : "📍 Share my location"}</button>
+        ${r ? "" : '<button type="button" class="jx-cta ghost" id="jxDemoRoute">Use demo route</button>'}
         <p class="fine" id="jxLocMsg" style="margin:0"></p></div></div>`;
     $q("#jxShare").onclick = () => findBranch(false);
-    $q("#jxDemoRoute").onclick = () => findBranch(true);
+    if ($q("#jxDemoRoute")) $q("#jxDemoRoute").onclick = () => findBranch(true);
+    if ($q("#jxToAR")) $q("#jxToAR").onclick = openAR;
     $q("#parking").textContent = a ? a.parking : b.title;
     const kv = document.querySelectorAll("#v-find .kv3 small");
     if (kv.length === 3) { kv[0].textContent = "Level"; kv[1].textContent = "Zone (demo)"; kv[2].textContent = "Spot (demo)"; }
@@ -643,8 +645,6 @@
     complete("loc");
     renderFind();
     say(`${branch().title} is about ${Math.round(route.km)} kilometres away, roughly ${Math.round(route.min)} minutes by car.`);
-    await sleep(2600);
-    $q("#openAR").scrollIntoView({ behavior: "smooth", block: "center" });
   }
   function mapSVG(coords) {
     const W = 640, H = 400;
@@ -916,7 +916,7 @@
     buildInspection();
     buildAR();
     const rb = window.renderBookingData, rl = window.renderLiveJourney;
-    window.renderBookingData = (...a) => { const r = rb(...a); refresh(); return r; };
+    window.renderBookingData = (...a) => { const r = rb(...a); refresh(); loadPhoto(); return r; };
     window.renderLiveJourney = (...a) => { const r = rl(...a); buildARInfoSafe(); refresh(); if (!DEMO && assign() && confirmed()) pushNote("guide"); return r; };
     if (DEMO) {
       seedDemo();
@@ -926,12 +926,23 @@
       $q(".topbar").insertBefore(bar, $q(".topbar .tabs"));
       $q("#jxReset").onclick = resetJourney;
     }
+    loadPhoto();
     renderCheck(); renderHand(); renderFind(); renderKey(); renderRet();
     refresh();
     if (confirmed() && !STEPS[1].done()) setTimeout(() => pushNote("pre"), 1400);
     const v = q.get("view");
     if (v) show(v);
     window.HeySIXT = { state, show, openInsp, openAR, findBranch, unlockKey, resetJourney, steps: () => STEPS.map((s) => [s.k, s.done()]), demo: DEMO };
+  }
+  // the booked car's own photo (via the same-origin proxy) makes the inspection views consistent with the booking
+  let photoLoaded = "";
+  async function loadPhoto() {
+    const im = (D.offer && D.offer.images) || {}, raw = im.large || im.medium || (D.offer && D.offer.image_url) || "";
+    if (!raw) return;
+    const url = /^https:\/\/www\.sixt\.com\/fileadmin2\//.test(raw) ? "/img?u=" + encodeURIComponent(raw) : raw;
+    if (url === photoLoaded) return;
+    photoLoaded = url;
+    if (await Art.setPhoto(url)) { renderHand(); }
   }
   const buildARInfoSafe = () => { const a = assign(); if (a && $q("#jxArInfo")) buildARInfo(a); };
   init();

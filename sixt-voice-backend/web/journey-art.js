@@ -146,7 +146,28 @@ window.JourneyArt = (() => {
     windscreen, wheels, interior: interiorFront, seats: rearSeats, boot,
     dash: (id) => dash(id, "48,213", 1), odo: (id) => dash(id, "49,585", 0.75), fuel: (id) => fuelGauge(id, 0.75),
   };
-  const vehicle = (kind) => { const id = "v" + ++uid; return wrap((VIEWS[kind] || VIEWS.left)(id), id); };
+  // The booked car's own side-view photo (same-origin proxy URL) is used for the side views and the front-left corner
+  // when it loads; every other angle is a designed illustration in the same studio light.
+  let PHOTO = null;
+  const setPhoto = (url) => new Promise((ok) => {
+    if (!url) { PHOTO = null; return ok(false); }
+    const im = new Image();
+    im.onload = () => { PHOTO = url; ok(true); };
+    im.onerror = () => { PHOTO = null; ok(false); };
+    im.src = url;
+  });
+  // the SIXT side-view photo faces right (= the car's right side); the left side is its mirror image
+  const photoCar = (mirror) => `<g ${mirror ? 'transform="translate(640 0) scale(-1 1)"' : ""}><image href="${PHOTO}" x="-87" y="-45" width="789" height="450" preserveAspectRatio="xMidYMid meet"/></g>`;
+  const photoViews = {
+    right: () => `<ellipse cx="325" cy="298" rx="270" ry="16" fill="#000" opacity=".5"/>${photoCar(false)}`,
+    left: () => `<ellipse cx="315" cy="298" rx="270" ry="16" fill="#000" opacity=".5"/>${photoCar(true)}`,
+    fl: () => `<svg x="0" y="0" width="${W}" height="${H}" viewBox="14 100 330 206" overflow="hidden"><ellipse cx="315" cy="298" rx="270" ry="16" fill="#000" opacity=".5"/>${photoCar(true)}</svg>`,
+  };
+  const vehicle = (kind) => {
+    const id = "v" + ++uid;
+    if (PHOTO && photoViews[kind]) return wrap(photoViews[kind](), id);
+    return wrap((VIEWS[kind] || VIEWS.left)(id), id);
+  };
 
   // ---- fictional sample documents (always watermarked) ----
   const docCard = (kind) => {
@@ -173,5 +194,5 @@ window.JourneyArt = (() => {
       <g transform="rotate(-18 220 140)"><rect x="40" y="108" width="360" height="62" rx="8" fill="#d0021b" opacity=".16"/>
       <text x="220" y="152" text-anchor="middle" font-family="Manrope,Arial" font-weight="900" font-size="38" fill="#d0021b" opacity=".78" letter-spacing="2">DEMO — NOT VALID</text></g></svg>`;
   };
-  return { vehicle, docCard, viewIds: Object.keys(VIEWS) };
+  return { vehicle, docCard, setPhoto, viewIds: Object.keys(VIEWS) };
 })();

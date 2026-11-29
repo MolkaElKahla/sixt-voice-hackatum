@@ -139,9 +139,9 @@ body:has(.wrap) .bnav button i { font-size: 20px; }
 .jx-insp-head b { font: 650 22px Manrope, sans-serif; letter-spacing: -.04em; }
 .jx-insp-head .cnt { margin-left: auto; font: 700 14px Manrope, sans-serif; color: #bdb9c2; }
 .jx-insp-head .close { position: static; }
-.jx-view { position: relative; flex: 1; margin: 0 26px; border-radius: 22px; overflow: hidden; background: radial-gradient(500px 300px at 50% 55%, #26262d, #08080a); border: 1px solid rgba(255,255,255,.1); }
+.jx-view { position: relative; flex: 1; margin: 0 26px; border-radius: 22px; overflow: hidden; background: #09090b; border: 1px solid rgba(255,255,255,.1); }
 .jx-view .pic { position: absolute; inset: 0; display: grid; place-items: center; }
-.jx-view .fit { position: relative; height: 100%; max-width: 100%; aspect-ratio: 16 / 10; }
+.jx-view .fit { position: relative; height: 100%; max-width: 100%; aspect-ratio: 16 / 10; border-radius: 16px; overflow: hidden; box-shadow: 0 0 0 1px rgba(255,255,255,.07), 0 30px 80px rgba(0,0,0,.6); }
 .jx-view .fit > svg { width: 100%; height: 100%; display: block; }
 .jx-view.aim .pic { filter: brightness(.62) saturate(.8); }
 .jx-view video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: .5; }

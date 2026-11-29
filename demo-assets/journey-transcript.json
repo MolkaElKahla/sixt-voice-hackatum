@@ -1,0 +1,10 @@
+[
+  {
+    "step": "route_source",
+    "source": "Estimated route · OSRM, from your location"
+  },
+  {
+    "step": "console_errors:journey",
+    "errors": []
+  }
+]
