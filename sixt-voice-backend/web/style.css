@@ -1369,3 +1369,111 @@ body.trip-brief-open { overflow: hidden; }
 @media (prefers-reduced-motion: reduce) {
   .headlight-glow, .ticket-drawer { animation: none !important; transition: none !important; }
 }
+
+/* ==========================================================================
+   Landing polish: minimal and cinematic. Visual positioning only.
+   Headline and intro stay upper-left; the voice visual, the text input and the
+   language selector form one centred column underneath; the BMW fills the
+   background. No behaviour is changed here (see app.js / ui.js / trip-brief.js).
+   ========================================================================== */
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+/* The first screen fits the viewport; the voice dock floats above the page, so it needs no reserved space. */
+body[data-phase] { padding-bottom: 0; }
+.experience-shell { padding-top: 22px; padding-bottom: 20px; }
+.stage {
+  display: flex; flex-direction: column; align-items: stretch;
+  min-height: clamp(540px, calc(100svh - 156px), 960px);
+  padding: clamp(18px, 3vh, 32px) clamp(18px, 4vw, 60px) clamp(18px, 3vh, 30px);
+}
+
+/* Upper-left: headline and supporting sentence. */
+.hero-copy { align-self: flex-start; margin: clamp(8px, 3vh, 44px) 0 0; }
+.hero-copy h1 { font-size: clamp(44px, min(7vw, 9vh), 88px); }
+
+/* The centred column: voice visual, then input, then language. `margin-top:auto` seats it low in the stage so the
+   copy above and the bonnet/grille below stay clear. */
+.voice {
+  position: relative; top: auto; left: auto; transform: none; max-width: none; width: 100%;
+  height: clamp(96px, 16vh, 190px); margin: auto 0 0;
+}
+.voice-instruction { margin: 4px 0 0; }
+.you, .caption, .hint, .activity-line { max-width: 760px; margin-left: auto; margin-right: auto; text-align: center; }
+.chips { justify-content: center; }
+
+#composer { width: min(100%, 850px); max-width: 850px; margin: clamp(14px, 2.4vh, 26px) auto 0; }
+.composer-field {
+  min-height: 58px; padding: 0 9px 0 20px; border-radius: 18px;
+  background: rgba(8, 9, 12, .62); border: 1px solid rgba(255, 255, 255, .16);
+  backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+  box-shadow: 0 18px 50px rgba(0, 0, 0, .35), inset 0 1px 0 rgba(255, 255, 255, .05);
+  transition: border-color .25s ease, box-shadow .25s ease;
+}
+.composer-field:focus-within { border-color: rgba(255, 95, 0, .6); box-shadow: 0 0 0 4px rgba(255, 95, 0, .09), 0 18px 50px rgba(0, 0, 0, .35); }
+#utterance { font-size: 15px; }
+/* On desktop the voice dock floats bottom-right: keep the centred input clear of it, symmetrically, so it stays centred. */
+@media (min-width: 901px) { #composer { width: min(100%, 850px, calc(100vw - 640px)); } }
+
+/* "CONVERSATION LANGUAGE" and its dropdown, centred directly under the input. */
+.stage-footer { max-width: none; justify-content: center; margin-top: clamp(12px, 2vh, 20px); }
+.language-picker { flex-direction: column; align-items: center; gap: 8px; margin: 0; }
+.language-picker > span { color: #8d8a91; font-size: 9px; letter-spacing: .22em; text-transform: uppercase; }
+.language-picker select { min-width: 148px; padding: 8px 12px; font-size: 12px; text-align: center; text-align-last: center; }
+
+@media (max-width: 900px) {
+  .stage { min-height: clamp(560px, calc(100svh - 140px), 900px); }
+  .hero-copy h1 { font-size: clamp(40px, 10.5vw, 70px); }
+  .hero-intro { max-width: 440px; }
+}
+@media (max-width: 600px) {
+  .experience-shell { padding: 14px 12px 20px; }
+  /* the dock is centred along the bottom on phones: keep the controls clear of it */
+  .stage { min-height: max(620px, calc(100svh - 168px)); padding: 20px 16px 118px; }
+  .hero-copy { margin-top: 18px; }
+  .hero-copy h1 { font-size: clamp(38px, 11.5vw, 54px); }
+  .hero-intro { font-size: 14px; max-width: 34ch; }
+  .voice { top: auto; height: 120px; }
+  .voice-instruction { margin-top: 2px; font-size: 9px; }
+  #composer { margin-bottom: 0; }
+  .composer-field { min-height: 54px; }
+}
+
+/* ==========================================================================
+   Header and Inspector cleanup. Visual positioning and visibility only.
+   ========================================================================== */
+/* The Inspector is a developer tool. Its code, event log and the "i" shortcut stay (ui.js); it is never shown to customers. */
+#ins-toggle, #inspector { display: none !important; }
+
+/* Trip details lives inside the hero container, upper-right, on the same row as the upper-left overline. */
+.stage > .trip-brief-toggle {
+  position: absolute; z-index: 4;
+  top: calc(clamp(18px, 3vh, 32px) + clamp(8px, 3vh, 44px) - 12px);
+  right: clamp(18px, 4vw, 60px);
+}
+.stage > .trip-brief-toggle:hover { transform: translateY(-1px); }
+@media (max-width: 600px) {
+  .stage > .trip-brief-toggle { top: 22px; right: 16px; min-height: 32px; padding: 6px 12px; font-size: 10.5px; gap: 7px; }
+}
+
+/* ==========================================================================
+   Header navigation: the LIVE indicator is removed from view. #conn stays in the DOM because app.js still reports the
+   connection there (setConn); it is only taken out of the layout and out of sight, so no dot, label, tooltip target or
+   reserved space remains and Discover / My journey take the far-right end of the header.
+   ========================================================================== */
+#conn {
+  position: absolute !important; width: 1px !important; height: 1px !important; margin: -1px !important; padding: 0 !important;
+  overflow: hidden !important; clip: rect(0 0 0 0) !important; white-space: nowrap !important; border: 0 !important;
+  flex: none !important; order: 0 !important;
+}
+#conn::before { display: none !important; }
+.topbar .tabs { margin-left: auto; }
+
+/* Short laptop screens (720 to 760 px tall): a little less air so the first screen still fits without a scrollbar. */
+@media (max-height: 760px) and (min-width: 601px) {
+  .stage { padding-top: 16px; padding-bottom: 16px; }
+  .hero-copy { margin-top: 6px; }
+  .voice { height: 92px; }
+  .stage-footer { margin-top: 10px; }
+  #composer { margin-top: 12px; }
+  .stage > .trip-brief-toggle { top: 20px; }
+}

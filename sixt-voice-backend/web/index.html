@@ -27,19 +27,18 @@
       <a class="tab on" href="/" aria-current="page">Discover</a>
       <a class="tab" href="/trip">My journey</a>
     </nav>
-    <button id="trip-brief-toggle" class="trip-brief-toggle" type="button" aria-expanded="false" aria-controls="trip-brief">
-      <span class="trip-brief-toggle-dot" aria-hidden="true"></span> <span id="trip-brief-label">Trip details</span>
-    </button>
     <p id="conn" class="conn" role="status" aria-live="polite">Connecting</p>
   </header>
 
   <main class="experience-shell">
     <div class="left">
       <section class="stage glass" aria-labelledby="hero-title">
-        <div class="stage-topline">
-          <p class="eyebrow"><span class="live-dot"></span> YOUR PERSONAL MOBILITY ASSISTANT</p>
-          <p id="status-line" class="voice-state" aria-live="polite">Ready when you are</p>
-        </div>
+        <!-- The same Trip details button (same id and handlers in trip-brief.js), seated inside the hero container. -->
+        <button id="trip-brief-toggle" class="trip-brief-toggle" type="button" aria-expanded="false" aria-controls="trip-brief">
+          <span class="trip-brief-toggle-dot" aria-hidden="true"></span> <span id="trip-brief-label">Trip details</span>
+        </button>
+        <!-- app.js writes the voice phase here; it is announced to screen readers but never shown. -->
+        <p id="status-line" class="sr-only" aria-live="polite"></p>
 
         <div class="hero-copy">
           <p class="overline">THE NEXT WAY TO RENT</p>
@@ -143,8 +142,6 @@
       </div>
     </aside>
   </main>
-
-  <footer class="site-footer"><span>ONE CONVERSATION. THE WHOLE JOURNEY.</span><span>Built for the next generation of mobility.</span></footer>
 
   <div class="voice-control-dock" role="group" aria-label="Voice assistant controls">
     <button id="orb" type="button" aria-label="Turn microphone on" aria-pressed="false" aria-describedby="voice-control-hint">

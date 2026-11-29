@@ -18,7 +18,7 @@
   const SPEED = Math.max(0.5, Math.min(4, parseFloat(q.get("speed")) || 1)); // ?speed=2 shortens the pauses (recording / rehearsal)
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms / SPEED));
   const hhmm = (iso) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? "" : `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
-  const shift = (iso, min) => { const d = new Date(iso); d.setMinutes(d.getMinutes() + min); return d.toISOString().slice(0, 16); };
+  const shift = (iso, min) => { const d = new Date(iso); if (Number.isNaN(d.getTime())) return ""; d.setMinutes(d.getMinutes() + min); return d.toISOString().slice(0, 16); };
   const Art = window.JourneyArt;
 
   if (DEMO && q.get("reset") === "1") { localStorage.removeItem(progressKey); location.replace("/trip?demo=1"); return; }
