@@ -45,6 +45,7 @@ from collections import deque
 from typing import Any, Awaitable, Callable, Optional
 
 from .config import Config
+from . import grounding
 from .context import ContextService
 from .journey import TRIGGERS
 from .llm import LLMError
@@ -219,6 +220,28 @@ def localize_notification(notification: dict, language: str) -> dict:
 
 MAX_HISTORY = 48
 TRIP_EVENT_EXCLUDE = {"booking_options"}
+STALE_AFTER_CHANGE = {"search_vehicles", "get_trip_context", "get_recommendations", "select_vehicle",
+                      "configure_booking"}
+# Identical calls inside one turn are executed once (the model sometimes repeats a call in a later step).
+DEDUPE_IN_TURN = {"update_trip", "select_vehicle", "configure_booking"}
+# Tool results worth speaking about even after a question was already asked this turn.
+NEWS_AFTER_QUESTION = {"search_vehicles", "select_vehicle", "configure_booking", "get_journey_info"}
+# The model narrating its own actions is noise in a voice conversation.
+NARRATION = re.compile(
+    r"^\W*(?:\w+\W+){0,3}?(?:i'?ll|i will|i'm going to|i am going to|i'm|i am|let me|ich werde|ich|je vais|je)\s+"
+    r"(?:now\s+|jetzt\s+|maintenant\s+)?(?:set|save|lock|note|record|update|fetch|pull|look(?:ing)? up|check(?:ing)?|"
+    r"search(?:ing)?|grab|start(?:ing)?|keep going|put|add(?:ing)? (?:that|this|it) to|speichere|notiere|trage|suche|prufe|"
+    r"prüfe|schaue|note|enregistre|cherche|vérifie|verifie)\b(?!.*\d)",
+    re.I,
+)
+
+
+def _is_error(content: str) -> bool:
+    try:
+        data = json.loads(content)
+    except (TypeError, ValueError):
+        return False
+    return isinstance(data, dict) and bool(data.get("error"))
 
 
 class VoiceSession:
@@ -237,7 +260,7 @@ class VoiceSession:
         self.llm, self.backend, self.cfg = llm, backend, cfg
         self.model = model  # per-session LLM override (A/B voice tests); None = LLM_MODEL
         # fast "voice front-end" model; None = off (only meaningful with the real gateway)
-        self.opener_model = (cfg.opener_model or None) if cfg.llm_mode == "openai" else None
+        self.opener_model = (cfg.opener_model or None) if cfg.llm_mode == "openai" and cfg.opener_enabled else None
         self.mcp = backend  # legacy alias
         self.session_id = session_id or uuid.uuid4().hex[:12]
         self.profile = profile or dict(DEFAULT_PROFILE)
@@ -270,6 +293,13 @@ class VoiceSession:
         self._confirm_lock = asyncio.Lock()
         self._send_lock = asyncio.Lock()
         self._turn_id = 0
+        # Event ids restart when the process restarts; the epoch tells clients to reset their eid watermark.
+        self.epoch = uuid.uuid4().hex[:8]
+        self._seen_client_turns: deque[str] = deque(maxlen=64)  # client_turn_id dedupe (replayed/double sends)
+        # the running/last user turn: lets a continuation ("...for two people") merge into an unanswered turn
+        self._cur: dict[str, Any] = {}
+        self._turn_tool_cache: dict[str, tuple] = {}
+        self._tool_epochs: dict[str, int] = {}  # tool_call_id -> tools.state_epoch when the result was produced
         self.last_active = time.time()
 
     @property
@@ -326,6 +356,7 @@ class VoiceSession:
                 return
             self._eid += 1
             ev["eid"] = self._eid
+            ev["epoch"] = self.epoch
             ev.setdefault("session_id", self.session_id)
             if ev.get("type") != "assistant_delta":
                 self.backlog.append(ev)
@@ -355,9 +386,15 @@ class VoiceSession:
     async def handle_message(self, msg: dict) -> None:
         t = msg.get("type")
         if t == "hello":
-            self.client_context.update(msg.get("client_context") or {})
+            cc = dict(msg.get("client_context") or {})
+            fresh = not self.history and self._turn_id == 0
+            if not fresh:
+                # A reconnect must never reset the language the conversation settled on.
+                for k in ("conversation_language", "stt_locale", "tts_locale"):
+                    cc.pop(k, None)
+            self.client_context.update(cc)
             self.update_language(
-                msg.get("conversation_language"),
+                msg.get("conversation_language") if fresh else self.conversation_language,
                 msg.get("stt_locale"),
                 msg.get("tts_locale"),
             )
@@ -401,7 +438,7 @@ class VoiceSession:
         elif t == "configure_booking":
             await self.configure_booking(msg)
         elif t == "user_text":
-            await self.start_turn(msg.get("text", ""), msg.get("alternatives"))
+            await self.start_turn(msg.get("text", ""), msg.get("alternatives"), client_turn_id=msg.get("client_turn_id"))
         elif t == "interrupt":
             await self.interrupt()
         elif t == "confirm":
@@ -428,15 +465,52 @@ class VoiceSession:
             asyncio.create_task(_emit_partial())
         return self.context.on_partial(text)
 
-    async def start_turn(self, text: str, alternatives: list | None = None) -> int:
+    MERGE_WINDOW_S = 12.0   # a continuation within this window merges into a turn that has not answered yet
+    DUPLICATE_WINDOW_S = 3.0  # the same final transcript again within this window is the same utterance
+
+    async def start_turn(self, text: str, alternatives: list | None = None, client_turn_id: str | None = None) -> int:
+        """Start exactly one turn per finalized user utterance.
+
+        * empty / filler-only transcripts are rejected visibly (never sent to the LLM);
+        * a replayed client_turn_id, or the same text re-sent within a few seconds, is ignored;
+        * if the previous turn has not said anything substantive yet (the customer paused mid-sentence and
+          kept talking), the two fragments are merged into ONE turn instead of two disconnected answers;
+        * otherwise the running turn is cancelled (barge-in) and a new one starts.
+        """
         text = (text or "").strip()
         if not text:
             return self._turn_id
+        if grounding.is_noise(text):
+            await self._send({"type": "transcript_ignored", "reason": "no_words", "text": text[:80]})
+            return self._turn_id
+        if client_turn_id:
+            if client_turn_id in self._seen_client_turns:
+                await self._send({"type": "duplicate_turn", "client_turn_id": client_turn_id})
+                return self._turn_id
+            self._seen_client_turns.append(client_turn_id)
+        norm = " ".join(grounding.tokens(text))
+        cur = self._cur
+        now = time.monotonic()
+        if cur and cur.get("norm") == norm and now - cur.get("started", 0) < self.DUPLICATE_WINDOW_S:
+            await self._send({"type": "duplicate_turn", "client_turn_id": client_turn_id, "text": text[:80]})
+            return self._turn_id
+
         alts = [str(a).strip() for a in (alternatives or []) if str(a).strip()][:3]
+        self.listener.cancel()  # the main agent takes over
+        running = bool(self._task and not self._task.done())
+        merge = bool(cur) and not cur.get("answered") and now - cur.get("started", 0) < self.MERGE_WINDOW_S \
+            and (running or cur.get("cancelled_unanswered"))
+        await self.interrupt(silent=True)  # barge-in: new utterance kills the old turn
+        merged_from = None
+        if merge:
+            merged_from = cur["turn_id"]
+            # drop everything the unanswered turn wrote to history (its user line, opener, tool steps);
+            # facts it recorded stay in the TripState, which is the source of truth anyway
+            del self.history[cur["hist_index"]:]
+            text = f"{cur['text']} {text}"
+            norm = " ".join(grounding.tokens(text))
         if alts:  # speech-recognition n-best list: lets the model repair mishearings
             text += "\n[speech recognition also heard: " + " | ".join(alts) + "]"
-        self.listener.cancel()  # the main agent takes over; provisional facts stay in the trip
-        await self.interrupt(silent=True)  # barge-in: new utterance kills the old turn
         previous_language = self.conversation_language
         self.update_language(detect_language(text, self.conversation_language))
         if self.conversation_language != previous_language:
@@ -449,7 +523,21 @@ class VoiceSession:
                 }
             )
         self._turn_id += 1
+        self._cur = {"turn_id": self._turn_id, "text": text.split("\n[speech recognition")[0], "norm": norm,
+                     "started": now, "hist_index": len(self.history), "answered": False,
+                     "client_turn_id": client_turn_id}
+        await self._send({"type": "turn_started", "turn_id": self._turn_id, "client_turn_id": client_turn_id,
+                          "text": self._cur["text"], "merged_from": merged_from, "origin": "user"})
         self._task = asyncio.create_task(self._run_turn(self._turn_id, text))
+        return self._turn_id
+
+    async def _system_turn(self) -> int:
+        """Speech the customer did not ask for (confirmation, proactive notice) gets its own turn id,
+        so it can never collide with, or be swallowed by, the sequence numbers of a user turn."""
+        self._turn_id += 1
+        self._cur = {}
+        await self._send({"type": "turn_started", "turn_id": self._turn_id, "client_turn_id": None,
+                          "origin": "system"})
         return self._turn_id
 
     async def interrupt(self, silent: bool = False) -> None:
@@ -458,6 +546,8 @@ class VoiceSession:
         if task and not task.done():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+            if self._cur and not self._cur.get("answered"):
+                self._cur["cancelled_unanswered"] = True
             if not silent:
                 interruption_ms = int((time.perf_counter() - interrupted_at) * 1000)
                 await self._send(
@@ -491,6 +581,8 @@ class VoiceSession:
 
     async def reset(self) -> None:
         await self.interrupt(silent=True)
+        self._cur = {}
+        self._tool_epochs.clear()
         self.history.clear()
         self.notifications.clear()
         self.sent_triggers.clear()
@@ -537,13 +629,14 @@ class VoiceSession:
             )
             await self._send({"type": "draft", "draft": self.trip.draft_view()})
             await self._send(self.trip_event())
+            tid = await self._system_turn()
             await self._send(
                 {
                     "type": "speech",
                     "text": line,
                     "kind": "sentence",
                     "seq": 0,
-                    "turn_id": self._turn_id,
+                    "turn_id": tid,
                     "conversation_language": self.conversation_language,
                     "tts_locale": self.tts_locale,
                 }
@@ -594,17 +687,21 @@ class VoiceSession:
             "at": time.strftime("%Y-%m-%dT%H:%M:%S"),
             **n,
         }
+        # never talk over a turn in progress: let the customer's answer finish first
+        if self._task and not self._task.done():
+            await asyncio.wait({self._task}, timeout=20)
         self.notifications.append(n)
         self.sent_triggers.add(trigger)
         self.history.append({"role": "assistant", "content": f"[proactive {trigger}] {n['speak']}"})
         await self._send(n)
+        tid = await self._system_turn()
         await self._send(
             {
                 "type": "speech",
                 "text": n["speak"],
                 "kind": "notification",
                 "seq": 0,
-                "turn_id": self._turn_id,
+                "turn_id": tid,
                 "conversation_language": self.conversation_language,
                 "tts_locale": self.tts_locale,
             }
@@ -620,7 +717,17 @@ class VoiceSession:
             hist.pop(0)
         if hist and hist[0].get("role") == "assistant" and hist[0].get("tool_calls"):
             hist.pop(0)
-        return [{"role": "system", "content": system_prompt}] + hist
+        # Results computed before the customer changed a search/route fact are void: hide them so the model
+        # cannot quote the old branch's cars or prices after a correction.
+        epoch = self.tools.state_epoch
+        out = []
+        for m in hist:
+            if m.get("role") == "tool" and m.get("name") in STALE_AFTER_CHANGE \
+                    and self._tool_epochs.get(m.get("tool_call_id"), epoch) < epoch:
+                m = {**m, "content": json.dumps({"superseded": "the customer changed the trip after this; "
+                                                               "these results are void, do not use or quote them"})}
+            out.append(m)
+        return [{"role": "system", "content": system_prompt}] + out
 
     async def _run_turn(self, turn_id: int, user_text: str) -> None:
         t0 = time.perf_counter()
@@ -639,6 +746,8 @@ class VoiceSession:
         }
         seq = 0
         step_spoken: list[str] = []
+        step_said: list[str] = []      # substantive sentences actually spoken in this step
+        step_dropped = [False]         # a sentence of this step was suppressed by a guard
 
         def ms() -> int:
             return int((time.perf_counter() - t0) * 1000)
@@ -653,12 +762,52 @@ class VoiceSession:
         answered = 0  # real sentences spoken (opener and fillers do not count)
         opener_said: dict[str, Any] = {"text": None, "recorded": False}
 
+        suppressed: list[str] = []  # questions about slots we already know (never spoken)
+        fillers = 0
+        asked = [False]       # a question has been spoken this turn: ask at most ONE per turn
+        mute_step = [False]   # this step follows only bookkeeping tools after a question: nothing new to say
+        asked_in_step = [False]  # a question was spoken in this step: it is the last thing said in it
+        prev_tools: set = set()
+        prev_news = [False]   # the previous step's tools produced something new to tell (offers, a quote...)
+        turn_words: set = set()  # content words already spoken this turn (to drop pure recaps)
+
+        async def drop(guard: str, text: str) -> None:
+            step_dropped[0] = True
+            await emit({"type": "guard", "guard": guard, "detail": f"dropped: {text}"})
+
         async def speak(text: str, kind: str = "sentence", **extra) -> None:
-            nonlocal seq, last_spoken, real_spoken, answered
+            nonlocal seq, last_spoken, real_spoken, answered, fillers
+            if kind == "filler":
+                if fillers >= 2:
+                    return  # one or two short bridges per turn, never a stream of "one moment"s
+                fillers += 1
             if kind == "sentence":
                 if is_repeat(text, self._said_recent):
                     return  # we already said this; a person wouldn't say it twice
+                if not extra.get("opener"):
+                    if mute_step[0] or asked_in_step[0]:
+                        return await drop("after_question", text)  # a question ends what we say; then listen
+                    if "?" in text and asked[0]:
+                        return await drop("one_question", text)
+                    if "?" not in text and NARRATION.search(text):
+                        return await drop("narration", text)  # "I'll save that now", "I'm searching"
+                    words = {w for w in grounding.tokens(text) if len(w) >= 3}
+                    if "?" not in text and len(words) >= 4 and len(words & turn_words) / len(words) >= 0.75:
+                        return await drop("recap", text)  # restates what this turn already said
+                    slot = grounding.known_slot_question(text, self.trip)
+                    if slot:
+                        suppressed.append(slot)
+                        step_dropped[0] = True
+                        await emit({"type": "guard", "guard": "known_slot_question",
+                                    "detail": f"dropped a question about '{slot}', which the customer already gave: {text}"})
+                        return
                 self._said_recent.append(text)
+                turn_words.update(w for w in grounding.tokens(text) if len(w) >= 3)
+                if "?" in text and not extra.get("opener"):
+                    asked[0] = True
+                    asked_in_step[0] = True
+                if not extra.get("opener") and self._cur.get("turn_id") == turn_id:
+                    self._cur["answered"] = True
             last_spoken = time.perf_counter()
             if metrics["first_speech_ms"] is None:
                 metrics["first_speech_ms"] = ms()
@@ -681,6 +830,7 @@ class VoiceSession:
                 step_spoken.append(text)
             if kind == "sentence" and not extra.get("opener"):
                 answered += 1
+                step_said.append(text)
 
         def with_opener(content: str | None) -> str | None:
             """Record the front-end opener in history as part of what the agent said."""
@@ -693,12 +843,35 @@ class VoiceSession:
             (m.get("content") for m in reversed(self.history) if m.get("role") == "assistant" and m.get("content")),
             "",
         )
+        earlier_user = [
+            m["content"].split("\n[speech recognition")[0] for m in self.history
+            if m.get("role") == "user" and isinstance(m.get("content"), str) and not m["content"].startswith("[")
+        ]
         self.history.append({"role": "user", "content": user_text})
-        self.tools.begin_turn(user_text)
+        self._turn_tool_cache: dict[str, tuple] = {}
+        self.tools.begin_turn(user_text, earlier_user, prev_assistant or "")
         await emit({"type": "state", "state": "thinking"})
+        if not self.tools.uses_remote_mcp:
+            pre = grounding.explicit_facts(user_text, self.trip)
+            if pre:
+                res = await self.tools.call("update_trip", pre)
+                for ui in self.tools.drain_ui():
+                    await emit(ui)
+                if isinstance(res, dict) and res.get("changed"):
+                    await emit({"type": "guard", "guard": "explicit_fact", "detail": f"recorded from the customer's words: {pre}"})
+                    await emit({"type": "draft", "draft": self.trip.draft_view()})
+                    await emit(self.trip_event())
 
         opener_model = self.opener_model
         use_opener = bool(opener_model) and not self.tools.uses_remote_mcp
+
+        def date_hint() -> str | None:
+            if self.trip.pickup_at:
+                return None
+            from zoneinfo import ZoneInfo
+            from datetime import datetime as _dt
+            today = _dt.now(ZoneInfo(self.cfg.timezone)).date()
+            return grounding.unclear_date_hint(earlier_user + [user_text.split("\n[speech")[0]], today)
 
         async def opener() -> None:
             # Two-model voice: a fast model speaks one contextual acknowledgment (~0.5 s) while the
@@ -710,7 +883,7 @@ class VoiceSession:
                 else:
                     text = ""
                     async for ev in self.llm.stream(
-                        opener_messages(prev_assistant or "", user_text),
+                        opener_messages(prev_assistant or "", user_text, language),
                         [],
                         model=opener_model,
                     ):
@@ -743,6 +916,12 @@ class VoiceSession:
                 metrics["steps"] = _step + 1
                 metrics["llm_steps"] += 1
                 step_spoken.clear()
+                step_said.clear()
+                step_dropped[0] = False
+                # After a question, a later step that only follows bookkeeping (update_trip, context) has nothing new:
+                # speaking it produced "When...? Tell me the dates. I didn't get the dates yet. When...?"
+                mute_step[0] = asked[0] and _step > 0 and not prev_news[0]
+                asked_in_step[0] = False
                 system_prompt = (
                     build_mcp_system_prompt(self.client_context, self.cfg.timezone, language)
                     if self.tools.uses_remote_mcp
@@ -753,6 +932,7 @@ class VoiceSession:
                         self.cfg.timezone,
                         opener=use_opener,
                         conversation_language=language,
+                        unclear_hint=date_hint(),
                     )
                 )
                 chunker = SpeechChunker(language=language)
@@ -760,7 +940,7 @@ class VoiceSession:
 
                 kw = {"model": self.model} if self.model else {}
                 gap_task: asyncio.Task | None = None
-                if _step > 0 and not progress_said:
+                if _step > 0 and not progress_said and prev_tools & SLOW_TOOLS:
                     async def bridge_gap() -> None:
                         nonlocal progress_said
                         # the model is composing from tool results; never leave >3.5 s of silence
@@ -794,7 +974,8 @@ class VoiceSession:
                     await speak(tail)
 
                 if not tool_calls:
-                    content = with_opener(step_text.strip() or None)
+                    said_text = " ".join(step_said) if step_dropped[0] else step_text.strip()
+                    content = with_opener(said_text or None)
                     if content:
                         self.history.append({"role": "assistant", "content": content})
                     break
@@ -827,13 +1008,18 @@ class VoiceSession:
                             await speak(random.choice(choices), kind="filler")
 
                 normalized_calls = []
+                seen_calls: set = set()
                 for idx, c in enumerate(tool_calls):
+                    sig = (c.get("name"), (c.get("arguments") or "").strip())
+                    if sig in seen_calls:
+                        continue  # the model emitted the very same call twice in one step
+                    seen_calls.add(sig)
                     cid = c.get("id") or f"call_{uuid.uuid4().hex[:8]}_{idx}"
                     normalized_calls.append({**c, "id": cid})
 
                 assistant_msg = {
                     "role": "assistant",
-                    "content": with_opener(step_text or None),
+                    "content": with_opener((" ".join(step_said) if step_dropped[0] else step_text) or None),
                     "tool_calls": [
                         {
                             "id": c["id"],
@@ -843,28 +1029,36 @@ class VoiceSession:
                         for c in normalized_calls
                     ],
                 }
+                prev_tools = {c["name"] for c in normalized_calls}
                 tool_msgs = await self._run_tools(normalized_calls, emit, metrics)
+                prev_news[0] = any(m["name"] in NEWS_AFTER_QUESTION and not _is_error(m["content"]) for m in tool_msgs)
                 # commit atomically so a barge-in mid-tool never leaves a dangling tool_call in history
                 self.history.append(assistant_msg)
                 self.history.extend(tool_msgs)
             else:
                 log.warning("hit MAX_TOOL_STEPS")
 
-            if answered == 0 and not self.tools.uses_remote_mcp:
+            mute_step[0] = asked_in_step[0] = False
+            if not self.tools.uses_remote_mcp and (answered == 0 or (suppressed and not asked[0] and self.trip.missing())):
                 # silent-turn guard: the customer must never be left without an answer after the tools ran
                 await emit(
                     {
                         "type": "guard",
-                        "guard": "silent_turn",
-                        "detail": "model produced no answer after its tool calls; asking it to answer now",
+                        "guard": "silent_turn" if answered == 0 else "replace_known_slot_question",
+                        "detail": "model produced no usable answer; asking it to answer now",
                     }
                 )
+                note = "you have not answered the customer yet. Reply now in one or two natural sentences using what you already know."
+                if suppressed:
+                    from .prompt import SLOT_LABELS
+                    known = ", ".join(sorted({SLOT_LABELS.get(x, x) for x in suppressed}))
+                    need = ", ".join(SLOT_LABELS.get(x, x) for x in self.trip.missing())
+                    note = (f"do NOT ask about {known}: the customer already told you (see BOOKING STATE). "
+                            + (f"Ask only for: {need}, in one short question." if need else "Continue without asking it.")
+                            + (" Do not repeat what you already said this turn." if answered else ""))
                 nudge = {
                     "role": "user",
-                    "content": (
-                        "[system note: you have not answered the customer yet. Reply "
-                        "now in one or two natural sentences using what you already know. No tool calls.]"
-                    ),
+                    "content": f"[system note: {note} No tool calls.]",
                 }
                 sys_p = build_system_prompt(
                     self.trip,
@@ -929,6 +1123,7 @@ class VoiceSession:
 
     async def _run_tools(self, calls: list[dict], emit, metrics: dict) -> list[dict]:
         results: dict[str, dict] = {}
+        turn_cache = self._turn_tool_cache
 
         async def one(c: dict) -> None:
             call_id = c["id"]
@@ -936,6 +1131,18 @@ class VoiceSession:
                 args = json.loads(c["arguments"] or "{}")
             except json.JSONDecodeError:
                 args = None
+            key = None
+            if isinstance(args, dict):
+                key = c["name"] + ":" + json.dumps(args, sort_keys=True, ensure_ascii=False)
+            if key and key in turn_cache and (c["name"] in DEDUPE_IN_TURN or turn_cache[key][1] == self.tools.state_epoch):
+                # the same call with the same arguments already ran this turn: never run it twice
+                result = turn_cache[key][0]
+                self._tool_epochs[call_id] = self.tools.state_epoch
+                await emit({"type": "guard", "guard": "duplicate_tool_call", "detail": c["name"]})
+                results[call_id] = {"role": "tool", "tool_call_id": call_id, "name": c["name"],
+                                    "content": json.dumps({"already_done": True, **(result if isinstance(result, dict) else {})},
+                                                          ensure_ascii=False, default=str)}
+                return
             await emit({"type": "tool_call", "name": c["name"], "args": args})
             t = time.perf_counter()
             result = (
@@ -943,6 +1150,9 @@ class VoiceSession:
                 if isinstance(args, dict)
                 else {"error": "arguments were not valid JSON"}
             )
+            self._tool_epochs[call_id] = self.tools.state_epoch
+            if key and not (isinstance(result, dict) and result.get("error")):
+                turn_cache[key] = (result, self.tools.state_epoch)
             metrics["tools"].append({"name": c["name"], "ms": int((time.perf_counter() - t) * 1000)})
             await emit({"type": "tool_result", "name": c["name"], "result": result})
             for ui in self.tools.drain_ui():

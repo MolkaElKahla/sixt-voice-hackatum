@@ -114,6 +114,9 @@ class TripState(BaseModel):
     trip: TripProfile = Field(default_factory=TripProfile)
     accepted_recommendations: list[str] = Field(default_factory=list)
     rejected_recommendations: list[str] = Field(default_factory=list)
+    # provenance per slot: {slot: {value, status, source, confidence, ambiguous, note, turn}}
+    #   status: user_provided | confirmed | inferred   (absent = unknown)
+    slot_meta: dict[str, dict] = Field(default_factory=dict)
 
     # what the agent has done
     selected_offer_id: Optional[str] = None
@@ -130,7 +133,18 @@ class TripState(BaseModel):
 
     # ------------------------------------------------------------------
     def missing(self) -> list[str]:
-        return [s for s in CORE_SLOTS if not getattr(self, s)]
+        """Core slots that are unknown, or known only through an ambiguous phrase ("next Friday")."""
+        return [s for s in CORE_SLOTS if not getattr(self, s) or (self.slot_meta.get(s) or {}).get("ambiguous")]
+
+    def assumed(self) -> list[str]:
+        """Slots holding an inferred (not customer-stated) value."""
+        return [k for k, m in self.slot_meta.items() if m.get("status") == "inferred" and not m.get("ambiguous")]
+
+    def note_slot(self, slot: str, value, status: str, source: str, confidence: float = 1.0,
+                  ambiguous: bool = False, note: str | None = None, turn: int = 0) -> None:
+        self.slot_meta[slot] = {"value": value, "status": status, "source": source,
+                                "confidence": round(confidence, 2), "ambiguous": ambiguous, "note": note,
+                                "turn": turn}
 
     def party_size(self) -> Optional[int]:
         if self.passengers:
@@ -268,6 +282,22 @@ class TripState(BaseModel):
                 if pet_clean and pet_clean not in self.travellers.pets:
                     self.travellers.pets.append(pet_clean)
                     changed.append("travellers")
+        for pet in fields.get("remove_pets") or []:
+            pet_clean = str(pet).strip().lower()
+            if pet_clean in self.travellers.pets:
+                self.travellers.pets.remove(pet_clean)
+                changed.append("travellers")
+
+        # one party size, never two conflicting ones: passengers <-> travellers.adults + children
+        if "passengers" in clean and "passengers" in changed:
+            kids = self.travellers.children or 0
+            if self.passengers - kids >= 1 and self.travellers.adults != self.passengers - kids:
+                self.travellers.adults = self.passengers - kids
+        elif isinstance(tv, dict) and (tv.get("adults") is not None or tv.get("children") is not None)                 and self.travellers.adults:
+            total = self.travellers.adults + (self.travellers.children or 0)
+            if self.passengers != total:
+                self.passengers = total
+                changed.append("passengers")
 
         pref = fields.get("preferences")
         if isinstance(pref, dict):
@@ -352,7 +382,7 @@ class TripState(BaseModel):
         """Compact, legacy-compatible card (also injected into the LLM prompt)."""
         d = self.model_dump(
             exclude_none=True,
-            exclude={"selected_offer", "booking_options", "summary", "reservation", "booking_config"},
+            exclude={"selected_offer", "booking_options", "summary", "reservation", "booking_config", "slot_meta"},
         )
         if isinstance(d.get("trip"), dict):
             d["trip"] = {k: v for k, v in d["trip"].items() if v}
@@ -372,6 +402,12 @@ class TripState(BaseModel):
         if isinstance(d.get("quote"), dict):
             q = d["quote"]
             d["quote"] = {"total": q.get("total"), "currency": q.get("currency"), "offer": q.get("offer_summary")}
+        assumed = [k for k in self.assumed() if k in d or k in ("passengers", "adults")]
+        if assumed:
+            d["assumed"] = assumed
+        unclear = [k for k, m in self.slot_meta.items() if m.get("ambiguous")]
+        if unclear:
+            d["unclear"] = unclear
         if self.booking_config:
             d["booking_config"] = self.booking_config
         if isinstance(self.summary, dict):

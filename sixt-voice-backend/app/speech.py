@@ -46,21 +46,25 @@ def detect_language(text: str, current: str = "en") -> str:
             return code
 
     score = {
-        "de": len(re.findall(r"\b(ich|und|bitte|münchen|fahr(?:e|en|t)?|möchte|brauche|einen|für|mit|"
-                              r"habe|kann|nicht|eine|mieten|fahrzeug|deutsch)\b", low)),
-        "fr": len(re.findall(r"\b(je|avec|merci|où|voiture|rendez|bonjour|vais|voudrais|pour|une|"
-                              r"français|location|peux|besoin|est|pas)\b", low)),
-        "en": len(re.findall(r"\b(the|please|with|going|airport|car|from|good|i|want|need|would|"
-                              r"for|to|can|english)\b", low)),
+        "de": len(re.findall(r"\b(ich|und|bitte|fahr(?:e|en|t)?|möchte|brauche|einen|für|mit|wir|nach|"
+                              r"habe|kann|nicht|eine|mieten|fahrzeug|deutsch|ist|das|der|abholen|zurück|"
+                              r"wochenende|morgen|danke|ja|nein|genau)\b", low)),
+        "fr": len(re.findall(r"\b(je|avec|merci|où|voiture|rendez|vais|voudrais|pour|une|nous|les|"
+                              r"français|location|peux|besoin|est|pas|chien|semaine|demain|prendre|oui|non)\b", low)),
+        "en": len(re.findall(r"\b(the|please|with|going|airport|car|from|good|i|want|need|would|we|my|and|"
+                              r"for|to|can|english|is|it|pick|up|yes|no|thanks)\b", low)),
     }
-    strong_greeting = {
-        "de": bool(re.search(r"\b(guten tag|guten morgen|hallo)\b", low)),
-        "fr": bool(re.search(r"\b(bonjour|bonsoir|salut)\b", low)),
-        "en": bool(re.search(r"\b(hello|good morning|good evening)\b", low)),
-    }
+    # A greeting is a weak clue (+1), never an override: "Hallo" is also how STT spells an English "hello".
+    for code, rx in (("de", r"\b(guten tag|guten morgen|guten abend)\b"),
+                     ("fr", r"\b(bonjour|bonsoir|salut)\b"),
+                     ("en", r"\b(hello|good morning|good evening)\b")):
+        if re.search(rx, low):
+            score[code] += 1
     detected = max(score, key=score.get)
     runner_up = max(v for code, v in score.items() if code != detected)
-    if strong_greeting[detected] or (score[detected] >= 2 and score[detected] > runner_up):
+    # Switch only on a clear majority: at least two hits and at least twice the runner-up.
+    if detected != normalize_language(current) and score[detected] >= 2 and score[detected] >= 2 * runner_up \
+            and score[detected] > runner_up:
         return detected
     return normalize_language(current)
 
@@ -153,9 +157,10 @@ repeat your words, so keep it to a human reaction ("Oh nice, Florence." / "Sure,
 Never: questions, numbers, prices, car models, dates or times, availability, "booked", "reserved", "confirmed",
 "noted", "sounds perfect", "great choice", greetings, or the word "I'll". Match the customer's language.
 If they just say yes, no or thanks: one or two words, like "Perfect." or "Of course."
+Never assume anything they did not say (no "he"/"she" for a pet or person, no guesses about the trip).
 Examples:
-- Italy with my boyfriend and my dog, only BMW -> "Oh nice, he'll love that."
-- Munich Airport, heading to Florence -> "Florence, lovely."
+- Italy with my boyfriend and my dog, only BMW -> "Oh, lovely."
+- Munich Airport, heading to Florence -> "Sounds good."
 - Take it and add cross-border and unlimited km -> "Perfect, let's get that ready."   (only acknowledge)
 - My flight lands late -> "No problem at all."
 """
@@ -176,9 +181,10 @@ def is_question(user_text: str) -> bool:
     return bool(_QUESTION.search(user_text or ""))
 
 
-def opener_messages(prev_assistant: str, user_text: str) -> list[dict]:
+def opener_messages(prev_assistant: str, user_text: str, language: str = "en") -> list[dict]:
     ctx = f"The concierge last said: {prev_assistant[-300:]}\n" if prev_assistant else ""
-    return [{"role": "system", "content": OPENER_PROMPT},
+    lang_name = {"en": "English", "de": "German (formal Sie)", "fr": "French"}.get(normalize_language(language), "English")
+    return [{"role": "system", "content": OPENER_PROMPT + f"\nReply in {lang_name} only."},
             {"role": "user", "content": f"{ctx}The customer now says: {user_text}"}]
 
 

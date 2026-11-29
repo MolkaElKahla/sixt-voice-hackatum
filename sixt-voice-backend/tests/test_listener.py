@@ -109,9 +109,10 @@ def test_guard_blocks_selecting_a_car_in_the_turn_it_is_first_recommended():
     async def go():
         s, ev = _strict_session()
         t = s.tools
-        t.begin_turn("a car to florence from munich airport this friday")
+        # trip setup done by the app (no customer turn yet), so grounding does not apply to it
         await t.call("update_trip", {"pickup_location": "Munich Airport", "destination": "Florence",
                                      "pickup_at": "2099-12-05T10:00", "dropoff_at": "2099-12-07T18:00"})
+        t.begin_turn("a car to florence from munich airport this friday")
         res = await t.call("search_vehicles", {})
         oid = res["offers"][0]["offer_id"]
         blocked = await t.call("select_vehicle", {"offer_id": oid})
@@ -127,9 +128,10 @@ def test_consent_ledger_drops_paid_options_nobody_asked_for():
     async def go():
         s, ev = _strict_session()
         t = s.tools
-        t.begin_turn("a car please")
+        # trip setup done by the app (no customer turn yet), so grounding does not apply to it
         await t.call("update_trip", {"pickup_location": "Munich Airport", "destination": "Florence",
                                      "pickup_at": "2099-12-05T10:00", "dropoff_at": "2099-12-07T18:00"})
+        t.begin_turn("a car please")
         res = await t.call("search_vehicles", {})
         t.begin_turn("take it")
         await t.call("select_vehicle", {"offer_id": res["offers"][0]["offer_id"]})
@@ -150,10 +152,11 @@ def test_guard_still_allows_the_child_seat_when_the_model_passes_it_by_code():
     async def go():
         s, ev = _strict_session()
         t = s.tools
-        t.begin_turn("a car for me, my wife and our baby")
+        # trip setup done by the app (no customer turn yet), so grounding does not apply to it
         await t.call("update_trip", {"pickup_location": "Munich Airport", "destination": "Florence",
                                      "pickup_at": "2099-12-05T10:00", "dropoff_at": "2099-12-07T18:00",
                                      "travellers": {"adults": 2, "children": 1}})
+        t.begin_turn("a car for me, my wife and our baby")
         res = await t.call("search_vehicles", {})
         t.begin_turn("yes take it")
         await t.call("select_vehicle", {"offer_id": res["offers"][0]["offer_id"], "addons": ["child_seat"]})

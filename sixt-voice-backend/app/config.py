@@ -87,6 +87,12 @@ class Config:
     llm_temperature: float = 0.4
     llm_fallback_models: list[str] = field(default_factory=list)  # tried in order if the model errors
     listener_model: str = ""  # fast model that extracts trip facts from partial speech ("" = opener_model)
+    # Off by default: writing facts from PARTIAL transcripts into the trip made the agent "know" things the
+    # customer never finished saying (or never said). Only finalized transcripts may change the booking.
+    listener_enabled: bool = False
+    # Off by default: a second model speaking its own reaction before the main answer produced double
+    # acknowledgements ("Munich, excellent choice. Munich then.") and invented details. One voice only.
+    opener_enabled: bool = False
     opener_model: str = ""  # fast model for the instant spoken acknowledgment, e.g. gpt-4.1-mini ("" = off)
     llm_rpm: int = 55  # client-side pacing under the gateway key limit (0 = off)
     llm_reasoning_effort: str = ""  # "" | minimal | low | medium | high (sent as reasoning_effort)
@@ -176,6 +182,8 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         llm_rpm=_parse_int(e("LLM_RPM"), 55, "LLM_RPM", min_val=0),
         opener_model=(e("OPENER_MODEL", "") or "").strip(),
         listener_model=(e("LISTENER_MODEL", "") or "").strip(),
+        listener_enabled=(e("LISTENER_ENABLED", "") or "").strip().lower() in ("1", "true", "yes", "on"),
+        opener_enabled=(e("OPENER_ENABLED", "") or "").strip().lower() in ("1", "true", "yes", "on"),
         mcp_mode=(e("MCP_MODE", "mock") or "mock").strip().lower(),
         mcp_url=(e("MCP_URL", "") or "").strip(),
         mcp_auth_token=(e("MCP_AUTH_TOKEN", "") or "").strip(),

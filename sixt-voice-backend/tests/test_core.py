@@ -207,7 +207,10 @@ def test_changing_dates_after_summary_discards_booking():
         await say(s, ev, DEMO_2)
         await say(s, ev, "yes")
         assert s.trip.status == "awaiting_confirmation"
-        res = await s.tools.call("update_trip", {"dropoff_at": "2031-12-20T10:00"})
+        from datetime import datetime, timedelta
+        new = datetime.fromisoformat(s.trip.pickup_at) + timedelta(days=10)
+        s.tools.begin_turn(f"Actually I'll bring it back on {new:%d %B} at 10 am")  # the customer says it
+        res = await s.tools.call("update_trip", {"dropoff_at": new.strftime("%Y-%m-%dT10:00")})
         assert res["invalidated"] and s.trip.status == "collecting" and s.trip.draft_booking_id is None
         assert "error" in await s.tools.call("configure_booking", {})
         assert "error" in await s.confirm()
@@ -358,6 +361,7 @@ def test_concurrent_confirm_requests_only_confirm_once():
 def test_changing_brand_after_summary_discards_old_booking():
     async def go():
         s, _ = await _ready_session()()
+        s.tools.begin_turn("Actually, make it an Audi instead")
         result = await s.tools.call("update_trip", {"preferences": {"brands": ["Audi"]}})
         assert result["invalidated"]
         assert s.trip.status == "collecting"

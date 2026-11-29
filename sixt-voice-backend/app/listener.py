@@ -85,7 +85,7 @@ class ListenerAgent:
     @property
     def model(self) -> str | None:
         s = self.s
-        if s.cfg.llm_mode != "openai" or s.tools.uses_remote_mcp:
+        if s.cfg.llm_mode != "openai" or s.tools.uses_remote_mcp or not getattr(s.cfg, "listener_enabled", False):
             return None
         return getattr(s.cfg, "listener_model", "") or s.opener_model or None
 

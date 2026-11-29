@@ -21,6 +21,7 @@ from datetime import datetime
 from typing import Awaitable, Callable, Optional
 
 from . import pricing, recommender, vehicles
+from . import grounding
 from .context import ContextService
 from .journey import JourneyService
 from .models import SEARCH_AFFECTING, TripState
@@ -32,10 +33,13 @@ TOOL_SCHEMAS = [
     {"type": "function", "function": {
         "name": "update_trip",
         "description": (
-            "Record everything the customer just told you (or that you can safely infer) into the trip. Call it "
-            "FIRST, in the same step as any lookups, whenever the customer gives trip information. Only include "
-            "new or changed fields. Dates are ISO 8601 local time like 2026-12-04T17:00. This also starts the "
-            "vehicle search and the weather/route checks in the background."),
+            "Record what the CUSTOMER explicitly said into the trip. Call it FIRST, in the same step as any "
+            "lookups, whenever the customer gives or corrects trip information. Only include new or changed "
+            "fields. Never include values the customer did not say (no guessed places, dates, times, extras or "
+            "brands; nothing from your own suggestions unless they just said yes to it). Every value is checked "
+            "against the customer's words; unsupported values come back in 'rejected' and are NOT stored. "
+            "Dates are ISO 8601 local time like 2026-12-04T17:00. This also starts the vehicle search and the "
+            "weather/route checks in the background."),
         "parameters": {"type": "object", "properties": {
             "destination": {"type": "string", "description": "Where they are driving to (city or country). Not the return branch."},
             "pickup_location": {"type": "string", "description": "SIXT branch, airport or city, exactly as the customer said it. Never guess or default it; ask if unknown."},
@@ -56,6 +60,10 @@ TOOL_SCHEMAS = [
                 "ev": {"type": "boolean"}}},
             "add_extras": {"type": "array", "items": {"type": "string"}, "description": "Extras they explicitly asked for (additional_driver, child_seat, cross_border, ski_rack...)"},
             "remove_extras": {"type": "array", "items": {"type": "string"}},
+            "remove_pets": {"type": "array", "items": {"type": "string"}, "description": "Pets the customer said are not coming after all"},
+            "confirm_fields": {"type": "array", "items": {"type": "string"},
+                               "description": "Slots the customer just explicitly confirmed (e.g. ['pickup_at'] after "
+                                              "'yes, Friday the 4th at 10'). Only after a clear yes from the customer."},
             "accept_recommendations": {"type": "array", "items": {"type": "string"}, "description": "Recommendation ids the customer said yes to"},
             "reject_recommendations": {"type": "array", "items": {"type": "string"}, "description": "Recommendation ids the customer declined. Never bring them up again."},
             "trip": {"type": "object", "description": "Soft context inferred from how they talk", "properties": {
@@ -149,6 +157,10 @@ class ToolRuntime:
         self._implied_off: set = set()
         self.turn_no = 0
         self.user_text = ""
+        self.raw_user_text = ""
+        self.earlier_user_texts: list[str] = []
+        self.prev_assistant = ""
+        self.state_epoch = 0  # bumps whenever search/route-relevant facts change (older tool results go stale)
         self.ui_call = False  # True while applying an explicit selection from the app's UI
         self.strict = bool(cfg and getattr(cfg, "llm_mode", "mock") == "openai")  # code-level guards for a real LLM
         self._search_turn: dict[str, int] = {}
@@ -339,13 +351,65 @@ class ToolRuntime:
 
     # ------------------------------------------------------------------ tools
     async def _t_update_trip(self, **fields):
+        confirm = [str(x) for x in (fields.pop("confirm_fields", None) or [])]
+        grounded = self.turn_no > 0 and not self.ui_call
+        rejected: list[dict] = []
+        verdicts: dict = {}
+        if grounded:
+            ev = self._evidence()
+            fields, rejected, verdicts = grounding.filter_update(fields, self.trip, ev)
+            corrections = [r for r in rejected if r.get("corrected_to")]
+            rejected = [r for r in rejected if not r.get("corrected_to")]
+            for r in corrections:
+                self._guard("grounding", f"corrected {r['field']} to {r['corrected_to']}")
+            for r in rejected:
+                self._guard("grounding", f"rejected {r['field']}: {r['reason']}")
         res = self.trip.apply(fields)
+        if grounded:
+            for slot, v in verdicts.items():
+                value = self._slot_value(slot)
+                if value in (None, "", []):
+                    continue
+                source = {"user_provided": "customer", "confirmed": "customer_confirmed"}.get(v.status, "inference")
+                self.trip.note_slot(slot, value, v.status, source, v.confidence, v.ambiguous, v.note, self.turn_no)
+            for slot in confirm:
+                m = self.trip.slot_meta.get(slot)
+                if self._slot_value(slot) in (None, "", []):
+                    continue
+                if ev.affirmed or (m and m.get("turn") == self.turn_no and m.get("status") != "inferred"):
+                    self.trip.note_slot(slot, self._slot_value(slot), "confirmed", "customer_confirmed",
+                                        1.0, False, None, self.turn_no)
+                else:
+                    rejected.append({"field": slot, "reason": "the customer has not confirmed this; ask them"})
+            self.trip.refresh_stage()
+        elif self.ui_call:
+            for key in res["changed"]:
+                self.trip.note_slot(key, self._slot_value(key), "confirmed", "app", 1.0, False, None, self.turn_no)
+        changed = set(res["changed"])
         if res["invalidated"]:
             self.options, self.summary = None, None
-        if set(res["changed"]) & SEARCH_AFFECTING:
+        if changed & {"pickup_location", "dropoff_location"}:
+            self.station = self.return_station = None  # never route or price from the old branch
+        if changed & (SEARCH_AFFECTING | {"destination"}):
+            self.last_context = None
+            self.state_epoch += 1
+        if changed & SEARCH_AFFECTING:
             self._invalidate_search_cache()
         started = self.prefetch()
         out = {**res, "missing": self.trip.missing(), "working_on": started, "trip": self.trip.draft_view()}
+        if grounded and corrections:
+            out["corrected"] = {r["field"]: r["corrected_to"] for r in corrections}
+        if rejected:
+            out["rejected"] = rejected
+            out["rule"] = ("Rejected values were NOT stored. Do not state them to the customer. If one is needed, "
+                           "ask for it in one short question.")
+        if not self.trip.missing() and self.trip.status == "collecting" and self._shown_search != self._search_key():
+            out["next"] = ("Pickup place and both dates are known: call search_vehicles now, in this same step, and "
+                           "present the best match. Do not ask about optional details first.")
+        notes = {k: m["note"] for k, m in self.trip.slot_meta.items() if m.get("note") and
+                 (m.get("ambiguous") or m.get("status") == "inferred")}
+        if notes:
+            out["needs_confirmation"] = notes
         if (fields.get("reject_recommendations") or fields.get("accept_recommendations"))                 and self.trip.status == "quoted" and self.options:
             out["next"] = ("Now call configure_booking (with only what they accepted, nothing for declined items) so the "
                            "price summary appears. Do NOT ask 'ready to finalise?'. Say one short natural line, then the total.")
@@ -400,7 +464,10 @@ class ToolRuntime:
                 "recommendation": ranked.get("recommendation"),
                 "requires_brand_permission": ranked.get("requires_brand_permission", False),
                 "brand_alternatives_available": ranked.get("brand_alternatives_available", 0),
-                "source": self.backend.source}
+                "source": self.backend.source,
+                "rule": ("Spoken reply: recommend ONE car (the best match) with its total in one or two sentences "
+                         "and say why it fits. Mention at most one alternative. Never read out a list of cars or "
+                         "prices; the screen shows them.")}
 
     async def _t_get_trip_context(self, **_):
         ctx = await self._context_now()
@@ -499,9 +566,27 @@ class ToolRuntime:
                 return hit
         return None
 
-    def begin_turn(self, text: str) -> None:
+    def begin_turn(self, text: str, earlier_user_texts: list[str] | None = None, prev_assistant: str = "") -> None:
         self.turn_no += 1
+        self.raw_user_text = (text or "").split("\n[speech recognition also heard:")[0]
         self.user_text = (text or "").lower()
+        self.earlier_user_texts = list(earlier_user_texts or [])
+        self.prev_assistant = prev_assistant or ""
+
+    def _evidence(self) -> grounding.Evidence:
+        from zoneinfo import ZoneInfo
+        tz = ZoneInfo(self.cfg.timezone) if self.cfg else None
+        now = datetime.now(tz).replace(tzinfo=None) if tz else datetime.now()
+        return grounding.Evidence(current=self.raw_user_text or self.user_text, earlier=self.earlier_user_texts,
+                                  prev_assistant=self.prev_assistant, now=now,
+                                  client_city=(self.client_context() or {}).get("city"))
+
+    def _slot_value(self, slot: str):
+        t = self.trip
+        return {"adults": t.travellers.adults, "children": t.travellers.children, "pets": t.travellers.pets,
+                "brands": t.preferences.brands, "budget_total": t.preferences.budget_total,
+                "comfort": t.preferences.comfort, "ev": t.preferences.ev, "extras": t.extras,
+                }.get(slot, getattr(t, slot, None))
 
     def _guard(self, name: str, detail: str) -> None:
         log.info("guard %s: %s", name, detail)

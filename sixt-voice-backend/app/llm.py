@@ -524,8 +524,6 @@ class ScriptedLLM:
             ):
                 yield self._multi([("get_journey_info", {})])
                 return
-            if not f and re.fullmatch(YES, low) and "pickup_location" in missing:
-                f = {"pickup_location": "Munich Airport"}
             if f:
                 ack = "Got it. "
                 if (f.get("preferences") or {}).get("brands") and (f.get("travellers") or {}).get("pets"):

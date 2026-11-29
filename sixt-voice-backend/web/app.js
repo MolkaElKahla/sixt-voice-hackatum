@@ -40,8 +40,11 @@ let ws = null;
 let phase = "asleep";
 let sessionActive = false;
 let armedByTap = false;
-let activeTurn = 0;
-let droppedThrough = 0;
+// Turn identity: every utterance we submit carries a client_turn_id. The server answers with
+// turn_started{turn_id, client_turn_id}; only speech of that exact turn is ever played.
+let clientTurnSeq = 0;
+let pendingClientTurn = null; // submitted, waiting for the server's turn_started
+let currentTurn = null;       // the server turn whose speech we play (null = play nothing)
 let draft = {};
 let captionParts = [];
 let spokenRecently = [];
@@ -50,14 +53,17 @@ let speechBuf = new Map();
 let playTurn = null;
 let playing = false;
 let currentAudio = null;
+let lastPlaybackEnd = 0;
+const STOP_WORDS = /^(wait|stop|hold on|sorry|no|nein|warte|stopp|moment|attends|arr[eê]te|non)\b/i;
+const NOISE = /^(?:\s|[.,!?…-])*(?:(?:uh+|um+|uhm+|hmm+|hm+|mm+|ah+|eh+|er+|erm+|oh+|ähm?|äh|euh+|thank you\.?|thanks for watching|you)(?:\s|[.,!?…-])*)*$/i;
 const audioBuf = new Map(); // seq -> Promise<objectURL|null>: sentences are synthesised in parallel, played in order
-function fetchAudio(text) {
+function fetchAudio(text, lang) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 12000);
   return fetch("/tts", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ lang: conversationLanguage, text }),
+    body: JSON.stringify({ lang: lang || conversationLanguage, text }),
     signal: ctl.signal
   })
     .then((r) => (r.ok ? r.blob() : null))
@@ -89,17 +95,26 @@ function stripWake(text) {
   return text.replace(WAKE, " ").replace(/\s+/g, " ").trim();
 }
 
+// Is this transcript our own voice coming back through the mic? Stricter while we are (or just were)
+// speaking: short fragments that are contained in what we said count as echo then.
 function isEcho(text) {
   const n = norm(text);
-  if (!n || n.length < 8) return false;
+  if (!n) return false;
   const recent = norm(spokenRecently.join(" "));
   if (!recent) return false;
+  const live = playing || Date.now() - lastPlaybackEnd < 1500;
+  if (n.length < 8) return live && (" " + recent + " ").includes(" " + n + " ");
   if (recent.includes(n)) return true;
   const words = n.split(" ").filter((w) => w.length > 2);
-  if (words.length < 4) return false;
+  if (words.length < 3) return false;
   const recentWords = new Set(recent.split(" "));
   const hit = words.filter((w) => recentWords.has(w)).length;
-  return hit / words.length > 0.75;
+  return hit / words.length > (live ? 0.6 : 0.8);
+}
+
+function isNoise(text) {
+  const t = (text || "").trim();
+  return !/[A-Za-zÀ-ÿ0-9]/.test(t) || NOISE.test(t);
 }
 
 function setPhase(next) {
@@ -131,6 +146,7 @@ function sendHello(extra) {
     type: "hello",
     ...(sessionId ? { session_id: sessionId } : {}),
     replay_from_eid: Number.isSafeInteger(replayFrom) && replayFrom >= 0 ? replayFrom : 0,
+    ...(localStorage.getItem("sixt-epoch") ? { epoch: localStorage.getItem("sixt-epoch") } : {}),
     ...(urlModel ? { model: urlModel } : {}),
     conversation_language: conversationLanguage,
     stt_locale: { en: "en-US", de: "de-DE", fr: "fr-FR" }[conversationLanguage],
@@ -143,12 +159,14 @@ function sendHello(extra) {
   });
 }
 
-function setConversationLanguage(language, notifyServer = true) {
+// Only an explicit choice in the dropdown is remembered across conversations; a language the server
+// detected mid-conversation applies to this session only (never leaks into the next conversation).
+function setConversationLanguage(language, notifyServer = true, persist = notifyServer) {
   if (!["en", "de", "fr"].includes(language)) return;
   const changed = language !== conversationLanguage;
   conversationLanguage = language;
   ttsLocale = { en: "en-US", de: "de-DE", fr: "fr-FR" }[language];
-  localStorage.setItem("sixt-language", language);
+  if (persist) localStorage.setItem("sixt-language", language);
   languageSelect.value = language;
   pickVoice();
   if (rec && changed && micOn) rec.restart();
@@ -210,29 +228,47 @@ function cancelPlayback() {
   speechBuf.clear();
   audioBuf.clear();
   expectedSeq = 0;
+  if (playing) lastPlaybackEnd = Date.now();
   playing = false;
   window.speechSynthesis.cancel();
   if (currentAudio) { try { currentAudio.audio && currentAudio.audio.pause(); } catch (_) {} currentAudio = null; }
 }
 
+function showYou(text, interim) {
+  youEl.textContent = text;
+  youEl.classList.toggle("interim", !!interim);
+}
+
 function submitUtterance(raw, alts = []) {
   const text = (raw || "").trim();
   if (!text) return;
+  if (isNoise(text)) {
+    setHint("I didn't catch that. Could you say it again?");
+    return;
+  }
   sessionActive = true;
   cancelPlayback();
-  droppedThrough = activeTurn;
+  // Nothing from any earlier turn may play from now on; we wait for the server to acknowledge this one.
+  clientTurnSeq += 1;
+  pendingClientTurn = `c${Date.now().toString(36)}-${clientTurnSeq}`;
+  currentTurn = null;
   captionParts = [];
   captionEl.textContent = "";
   awaitingListen = false;
-  youEl.textContent = text;
+  showYou(text, false);
   setHint("");
   setPhase("thinking");
-  send({ type: "user_text", text, alternatives: alts.filter((a) => a && a.trim() !== text).slice(0, 3) });
+  send({
+    type: "user_text",
+    text,
+    client_turn_id: pendingClientTurn,
+    alternatives: alts.filter((a) => a && a.trim() !== text).slice(0, 3),
+  });
 }
 
 function beginBarge() {
   cancelPlayback();
-  droppedThrough = activeTurn;
+  currentTurn = null; // the rest of the interrupted answer must never play
   awaitingListen = false;
   send({ type: "interrupt" });
   setPhase("listening");
@@ -247,27 +283,31 @@ function notePartial(text) {
   partialTimer = setTimeout(() => send({ type: "partial", text: cleaned }), 280);
 }
 
+// Interim transcripts are display + speculative prefetch only; they never become user messages.
 function onInterim(raw) {
   if (isEcho(raw)) return;
   const woke = WAKE.test(raw);
   const command = stripWake(raw);
   const inSession = sessionActive || armedByTap || woke;
-  if (!inSession) return;
-  if ((phase === "speaking" || phase === "thinking") && command.split(/\s+/).filter(Boolean).length >= 2) {
-    beginBarge();
-  }
-  if (command) {
-    notePartial(command);
-    if (phase === "listening" || phase === "asleep") youEl.textContent = command;
-  }
+  if (!inSession || !command) return;
+  const words = command.split(/\s+/).filter(Boolean);
+  // Barge in only while our voice is actually playing. While we are still thinking, the customer is
+  // simply continuing their sentence: the final transcript will be merged into the same turn server-side.
+  if (playing && (words.length >= 2 || STOP_WORDS.test(command))) beginBarge();
+  notePartial(command);
+  if (phase !== "speaking") showYou(command, true);
 }
 
 function onFinal(raw, alts = []) {
   const text = (raw || "").trim();
   if (!text || isEcho(text)) return;
+  if (isNoise(text)) {
+    if (sessionActive) setHint("I didn't catch that. Could you say it again?");
+    return;
+  }
   const normalized = norm(text);
   const now = Date.now();
-  if (normalized === lastFinalTranscript && now - lastFinalAt < 1800) return;
+  if (normalized === lastFinalTranscript && now - lastFinalAt < 3000) return; // same utterance committed twice
   lastFinalTranscript = normalized;
   lastFinalAt = now;
   const woke = WAKE.test(text);
@@ -280,7 +320,7 @@ function onFinal(raw, alts = []) {
     setHint("I'm listening.");
     return;
   }
-  if (phase === "speaking" || phase === "thinking") beginBarge();
+  if (playing) beginBarge();
   submitUtterance(command || text, alts);
 }
 
@@ -299,6 +339,7 @@ function openStt() {
   sock.binaryType = "arraybuffer";
   sttSocket = sock;
   sock.onmessage = (m) => {
+    if (sttSocket !== sock) return; // a superseded STT socket must never deliver a second copy of a transcript
     let ev; try { ev = JSON.parse(m.data); } catch (_) { return; }
     if (ev.type === "partial") onInterim(ev.text);
     else if (ev.type === "final") onFinal(ev.text, []);
@@ -361,7 +402,7 @@ function appendCaption(text) {
   captionParts.push(text);
   captionEl.textContent = captionParts.join(" ");
   spokenRecently.push(text);
-  if (spokenRecently.length > 4) spokenRecently.shift();
+  if (spokenRecently.length > 12) spokenRecently.shift();
 }
 
 function pump() {
@@ -373,8 +414,8 @@ function pump() {
     return;
   }
   const seq = expectedSeq;
-  const text = speechBuf.get(seq);
-  const pending = audioBuf.get(seq) || fetchAudio(text);
+  const { text, lang } = speechBuf.get(seq);
+  const pending = audioBuf.get(seq) || fetchAudio(text, lang);
   speechBuf.delete(seq);
   audioBuf.delete(seq);
   expectedSeq += 1;
@@ -383,9 +424,19 @@ function pump() {
   appendCaption(text);
   const token = {};
   currentAudio = token;
-  const done = () => { if (currentAudio === token) currentAudio = null; playing = false; pump(); };
+  // Exactly one completion per sentence: onerror + play().catch can both fire, and a second done()
+  // used to start the next sentence while another was already playing (overlapping audio).
+  let finished = false;
+  const done = () => {
+    if (finished || currentAudio !== token) return;
+    finished = true;
+    currentAudio = null;
+    playing = false;
+    lastPlaybackEnd = Date.now();
+    pump();
+  };
   const fallback = () => {
-    if (currentAudio !== token) return;
+    if (finished || currentAudio !== token) return;
     // ElevenLabs is the only voice: never fall back to a robotic browser voice. Show the text instead.
     setHint("Voice unavailable (ElevenLabs). Showing text.");
     setTimeout(done, Math.min(4000, 400 + text.length * 45));
@@ -409,9 +460,20 @@ function enqueueSpeech(ev) {
     audioBuf.clear();
     captionParts = [];
   }
-  speechBuf.set(ev.seq, ev.text);
-  audioBuf.set(ev.seq, fetchAudio(ev.text));
+  if (ev.seq < expectedSeq || speechBuf.has(ev.seq)) return; // already played or queued: never twice
+  const lang = ev.conversation_language || conversationLanguage;
+  speechBuf.set(ev.seq, { text: ev.text, lang });
+  audioBuf.set(ev.seq, fetchAudio(ev.text, lang));
   pump();
+}
+
+function adoptTurn(turnId) {
+  currentTurn = turnId;
+  if (playTurn !== turnId) {
+    cancelPlayback();
+    playTurn = turnId;
+    captionParts = [];
+  }
 }
 
 function when(iso) {
@@ -584,10 +646,16 @@ function renderDraft(d) {
   pill.className = "pill" + (cls ? " " + cls : "");
 
   const lines = [];
+  // Values the customer did not state exactly are marked, so nothing assumed looks confirmed.
+  const flag = (key, text) => {
+    if ((d.unclear || []).includes(key)) return `${text} (to confirm)`;
+    if ((d.assumed || []).includes(key)) return `${text} (time assumed)`;
+    return text;
+  };
   if (d.pickup_location) lines.push(["Pickup", d.pickup_location]);
   if (d.pickup_location) lines.push(["Drop-off", d.dropoff_location || "Same branch"]);
-  if (d.pickup_at) lines.push(["From", when(d.pickup_at)]);
-  if (d.dropoff_at) lines.push(["Until", when(d.dropoff_at)]);
+  if (d.pickup_at) lines.push(["From", flag("pickup_at", when(d.pickup_at))]);
+  if (d.dropoff_at) lines.push(["Until", flag("dropoff_at", when(d.dropoff_at))]);
   if (d.vehicle_class) lines.push(["Class", d.vehicle_class]);
   if (d.transmission) lines.push(["Transmission", d.transmission]);
   if (d.quote && d.quote.offer) lines.push(["Car", d.quote.offer]);
@@ -628,19 +696,45 @@ function onEvent(ev) {
     localStorage.setItem("sixt-session-id", ev.session_id);
     localStorage.removeItem("sixt-last-eid");
   }
+  // Event ids restart when the server restarts; a new epoch resets our watermark. (Before this, every
+  // event after a server restart had a "lower" id than the stored one and was silently dropped.)
+  if (ev.epoch && ev.epoch !== localStorage.getItem("sixt-epoch")) {
+    localStorage.setItem("sixt-epoch", ev.epoch);
+    localStorage.setItem("sixt-last-eid", "0");
+  }
   if (Number.isSafeInteger(ev.eid) && ev.eid > 0) {
     const lastEid = Number(localStorage.getItem("sixt-last-eid") || 0);
     if (ev.eid <= lastEid) return;
     localStorage.setItem("sixt-last-eid", String(ev.eid));
   }
-  if (typeof ev.turn_id === "number") {
-    if (ev.turn_id <= droppedThrough) return;
-    activeTurn = Math.max(activeTurn, ev.turn_id);
+  if (ev.type === "turn_started") {
+    if (ev.replayed) return;
+    if (pendingClientTurn && ev.client_turn_id === pendingClientTurn) {
+      pendingClientTurn = null;
+      adoptTurn(ev.turn_id);
+      if (ev.text && ev.merged_from) showYou(ev.text, false); // our pause-split sentence, merged into one turn
+    } else if (!pendingClientTurn) {
+      adoptTurn(ev.turn_id); // a system turn (confirmation, notification) or another client's turn
+    }
+    return;
   }
+  if (typeof ev.turn_id === "number" && ev.turn_id !== currentTurn) {
+    // Belongs to a turn we superseded or never adopted: no speech, no phase change.
+    if (["speech", "state", "turn_done", "interrupted", "assistant_delta", "tool_call"].includes(ev.type)) return;
+  }
+  if (ev.replayed && ["speech", "state", "turn_done", "interrupted", "tool_call"].includes(ev.type)) return;
   switch (ev.type) {
+    case "duplicate_turn":
+      if (ev.client_turn_id && ev.client_turn_id === pendingClientTurn) pendingClientTurn = null;
+      break;
+    case "transcript_ignored":
+      pendingClientTurn = null;
+      setHint("I didn't catch that. Could you say it again?");
+      setPhase(sessionActive ? "listening" : "asleep");
+      break;
     case "ready":
       if (ev.session_id) localStorage.setItem("sixt-session-id", ev.session_id);
-      setConversationLanguage(ev.conversation_language || conversationLanguage, false);
+      setConversationLanguage(ev.conversation_language || conversationLanguage, false, false);
       draft = ev.draft || {};
       renderDraft(draft);
       break;
@@ -668,14 +762,13 @@ function onEvent(ev) {
       renderDraft(draft);
       break;
     case "language":
-      setConversationLanguage(ev.conversation_language || "en", false);
+      setConversationLanguage(ev.conversation_language || "en", false, false);
       break;
     case "assistant_delta":
       break;
     case "speech":
-      setConversationLanguage(ev.conversation_language || conversationLanguage, false);
-      ttsLocale = ev.tts_locale || ttsLocale;
-      pickVoice(conversationLanguage, ttsLocale);
+      // The sentence carries its own language for TTS; it never changes the session language
+      // (that is what the explicit "language" event is for).
       enqueueSpeech(ev);
       break;
     case "tool_call":
@@ -734,7 +827,11 @@ confirmBtn.addEventListener("click", () => {
 
 resetBtn.addEventListener("click", () => {
   cancelPlayback();
+  pendingClientTurn = null;
+  currentTurn = null;
   send({ type: "reset" });
+  // a new conversation starts in the explicitly chosen language (English by default), not a detected one
+  setConversationLanguage(localStorage.getItem("sixt-language") || "en", true, false);
   sessionActive = false;
   armedByTap = false;
   captionParts = [];

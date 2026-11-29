@@ -231,11 +231,14 @@ async def ws_endpoint(ws: WebSocket):
         async with send_lock:
             session.subscribe(send)
             if replay_from is not None:
-                for ev in session.replay(int(replay_from)):
+                # replay only within the same server epoch (eids restart after a restart), and mark replayed
+                # events so the client can update its UI without speaking old sentences again
+                same_epoch = first.get("epoch") in (None, session.epoch)
+                for ev in (session.replay(int(replay_from)) if same_epoch else []):
                     eid = ev.get("eid")
                     if isinstance(eid, int) and eid <= last_sent_eid:
                         continue
-                    await ws.send_json(ev)
+                    await ws.send_json({**ev, "replayed": True})
                     if isinstance(eid, int):
                         last_sent_eid = eid
         await session.handle_message(first)
