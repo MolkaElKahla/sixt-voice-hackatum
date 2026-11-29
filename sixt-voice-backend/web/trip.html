@@ -52,7 +52,19 @@ h1{font-size:30px;letter-spacing:-.02em;margin:6px 0 4px}
 .sp.me{background:var(--orange);color:#fff;font-weight:900;border-color:var(--orange);animation:glow 1.3s infinite}
 @keyframes glow{50%{box-shadow:0 0 0 6px rgba(255,95,0,.25)}}
 /* key */
-.keycar{display:grid;place-items:center;padding:10px 0 4px}.keycar svg{width:86%}
+.keycar{display:grid;place-items:center;padding:10px 0 4px;overflow:hidden}.keycar svg{width:86%}
+/* chosen car: real side-view photo, mirrored so it faces left, driving in from the right */
+.jc-stage{position:absolute;inset:0;cursor:pointer}
+.keycar .jc-stage{position:relative;inset:auto;width:100%;aspect-ratio:7/4}
+.jc-drive{width:100%;height:100%;animation:driveIn 2.8s cubic-bezier(.16,.84,.3,1) both;will-change:transform}
+.jc-drive img{width:100%;height:100%;object-fit:contain;display:block;opacity:1;transition:none;transform:scaleX(-1) scale(var(--s,1.55));animation:bob .4s ease-in-out 7 alternate}
+.keycar{--s:1} /* overrides style.css .car-img img{opacity:0} (the carousel fade-in) */
+.jc-drive svg{width:100%;height:100%}
+.jc-dash{position:absolute;left:0;right:0;top:78%;height:2px;pointer-events:none;opacity:0;background:repeating-linear-gradient(90deg,rgba(255,255,255,.4) 0 18px,transparent 18px 44px);animation:road 2.8s cubic-bezier(.16,.84,.3,1) both}
+@keyframes driveIn{from{transform:translateX(120%)}to{transform:translateX(0)}}
+@keyframes bob{from{transform:scaleX(-1) scale(var(--s,1.55)) translateY(0)}to{transform:scaleX(-1) scale(var(--s,1.55)) translateY(-1.5px)}}
+@keyframes road{0%{opacity:.85;background-position:0 0}80%{opacity:.5}100%{opacity:0;background-position:300px 0}}
+@media (prefers-reduced-motion:reduce){.jc-drive,.jc-drive img,.jc-dash{animation:none}.jc-dash{display:none}}
 .tiles{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 .tile{padding:20px 12px;border-radius:22px;border:1px solid var(--line);background:var(--glass);color:var(--text);font:inherit;font-weight:700;cursor:pointer;text-align:center;display:grid;gap:10px;justify-items:center}
 .tile.main{background:linear-gradient(180deg,rgba(255,95,0,.3),rgba(255,95,0,.12));border-color:var(--orange);box-shadow:0 0 30px rgba(255,95,0,.25)}
@@ -319,13 +331,20 @@ const S = {"sedan": ["M8 66 C8 56 14 52 26 50 L48 45 C58 34 68 29 84 28 L116 28 
 const carSvg=(b)=>{const key=/suv|crossover|x\d|ix/i.test(b)?'suv':/wagon|touring|estate/i.test(b)?'wagon':/convert|cabrio/i.test(b)?'convertible':/van|bus/i.test(b)?'van':'sedan';return `<svg viewBox="0 0 200 90" aria-hidden="true"><defs><linearGradient id="gcar" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4a4a54"/><stop offset=".55" stop-color="#25252b"/><stop offset="1" stop-color="#111114"/></linearGradient></defs><ellipse cx="100" cy="81" rx="84" ry="5" fill="#000" opacity=".55"/><path d="${S[key][0]}" fill="url(#gcar)" stroke="#5d5d68" stroke-width="1"/><path d="${S[key][1]}" fill="#0a0a0d" opacity=".9"/><path d="M12 60 L188 60" stroke="#ffffff" stroke-opacity=".08"/><circle cx="52" cy="68" r="12" fill="#08080a" stroke="#74747e" stroke-width="3.5"/><circle cx="52" cy="68" r="4" fill="#74747e"/><circle cx="150" cy="68" r="12" fill="#08080a" stroke="#74747e" stroke-width="3.5"/><circle cx="150" cy="68" r="4" fill="#74747e"/><rect x="178" y="52" width="13" height="4.5" rx="2.2" fill="#ff7a2a"/><rect x="9" y="52" width="8" height="4" rx="2" fill="#b02f00"/>
     </svg>`};
 let body=(D.offer.body_style||D.offer.bucket||D.offer.subtitle||'');
-function img(el){const im=D.offer.images||{},u=im.large||D.offer.image_url;el.innerHTML=u?`<img alt="" style="width:100%;height:100%;object-fit:contain" src="${u}">`:carSvg(body);const i=el.querySelector('img');if(i)i.onerror=()=>el.innerHTML=carSvg(body)}
-const carBox=`display:grid;place-items:center;border-radius:18px;background:radial-gradient(120px 70px at 50% 85%,rgba(255,95,0,.22),transparent 70%),linear-gradient(180deg,#17171b,#0d0d10);overflow:hidden`;
+function img(el){
+  const im=D.offer.images||{},raw=im.large||im.medium||D.offer.image_url||'',u=/^https:\/\/www\.sixt\.com\/fileadmin2\//.test(raw)?'/img?u='+encodeURIComponent(raw):raw; /* same-origin proxy: the browser blocks sixt.com photos (ERR_BLOCKED_BY_ORB) */
+  if(el.dataset.src===u&&el.firstChild)return; /* same car: do not restart the drive-in on every refresh */
+  el.dataset.src=u;
+  el.innerHTML=`<div class="jc-stage" title="Tap to replay"><div class="jc-drive">${u?`<img alt="${(D.offer.title||'Your car').replace(/"/g,'')}" src="${u}">`:carSvg(body)}</div><i class="jc-dash"></i></div>`;
+  const i=el.querySelector('img');if(i)i.onerror=()=>{el.querySelector('.jc-drive').innerHTML=carSvg(body)};
+  el.querySelector('.jc-stage').onclick=()=>{el.dataset.src='';img(el)}; /* tap the car to watch it drive in again */
+}
+const carBox=`position:relative;display:grid;place-items:center;border-radius:18px;background:radial-gradient(120px 70px at 50% 85%,rgba(255,95,0,.22),transparent 70%),linear-gradient(180deg,#17171b,#0d0d10);overflow:hidden`;
 $('#heroCar').setAttribute('style',carBox);
 function renderBookingData(){
   const offer=D.offer||{},name=(offer.title||'No vehicle selected').replace(/ or similar/i,'');
   body=offer.body_style||offer.bucket||offer.subtitle||'';
-  img($('#heroCar'));$('#keyCar').innerHTML=carSvg(body);
+  img($('#heroCar'));img($('#keyCar'));
   $('#carName').textContent=name;
   const category=offer.body_style||offer.bucket?.replaceAll('_',' ').toLowerCase();
   const subtitle=offer.subtitle&&!/or similar/i.test(offer.subtitle)?offer.subtitle:category;

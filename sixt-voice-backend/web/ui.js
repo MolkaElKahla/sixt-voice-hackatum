@@ -29,13 +29,16 @@
   }
 
   // Visible car photo: srcset over the MCP's 3 sizes, shimmer while loading, SVG silhouette if absent/broken.
+  // SIXT photos are blocked when loaded cross-origin (ERR_BLOCKED_BY_ORB): load them through our own server.
+  const px = (u) => (u && /^https:\/\/www\.sixt\.com\/fileadmin2\//.test(u) ? "/img?u=" + encodeURIComponent(u) : u);
+  window.sixtImgProxy = px;
   function carImg(o) {
     const im = o.images || {};
     // Prefer an actual transparent/cut-out asset when the SIXT payload provides one.
     const transparentSrc = o.transparent_image_url || o.cutout_image_url || im.transparent || im.cutout;
-    const src = transparentSrc || o.image_url || im.medium || im.large || im.small;
+    const src = px(transparentSrc || o.image_url || im.medium || im.large || im.small);
     if (!src) return carSvg(o);
-    const set = transparentSrc ? "" : [im.small && `${esc(im.small)} 350w`, im.medium && `${esc(im.medium)} 752w`, im.large && `${esc(im.large)} 1050w`]
+    const set = transparentSrc ? "" : [im.small && `${esc(px(im.small))} 350w`, im.medium && `${esc(px(im.medium))} 752w`, im.large && `${esc(px(im.large))} 1050w`]
       .filter(Boolean).join(", ");
     return `<img alt="${esc((o.title || "Rental car").replace(/ or similar/i, ""))}" src="${esc(src)}"
       ${set ? `srcset="${set}" sizes="(max-width: 600px) 82vw, 300px"` : ""} loading="lazy" decoding="async" draggable="false">`;
@@ -162,7 +165,7 @@
     openVehicleModal(title, (content) => {
       if (o.image_url || o.images?.large || o.images?.medium) {
         const image = document.createElement("img");
-        image.src = o.image_url || o.images?.large || o.images?.medium;
+        image.src = px(o.image_url || o.images?.large || o.images?.medium);
         image.alt = title;
         image.className = "vehicle-modal-image";
         content.append(image);

@@ -112,6 +112,37 @@ async def live_session(request: LiveSessionRequest):
         raise HTTPException(502, str(exc)[:300]) from exc
 
 
+_IMG_CACHE: "dict[str, tuple[bytes, str]]" = {}
+_IMG_HOST, _IMG_PREFIX = "www.sixt.com", "/fileadmin2/"
+
+
+@app.get("/img")
+async def car_image(u: str):
+    """Same-origin proxy for SIXT vehicle photos. Browsers block these cross-origin loads
+    (net::ERR_BLOCKED_BY_ORB), so the page would silently show a grey silhouette instead of the car."""
+    from urllib.parse import urlparse
+
+    import httpx
+    from fastapi import HTTPException
+    parsed = urlparse(u)
+    if parsed.scheme != "https" or parsed.hostname != _IMG_HOST or not parsed.path.startswith(_IMG_PREFIX):
+        raise HTTPException(400, "only SIXT vehicle images can be proxied")
+    hit = _IMG_CACHE.get(u)
+    if hit is None:
+        try:
+            async with httpx.AsyncClient(timeout=10, follow_redirects=False) as client:
+                r = await client.get(u)
+        except httpx.HTTPError as exc:
+            raise HTTPException(502, "image unavailable") from exc
+        ctype = r.headers.get("content-type", "")
+        if r.status_code != 200 or not ctype.startswith("image/") or len(r.content) > 5_000_000:
+            raise HTTPException(502, "image unavailable")
+        if len(_IMG_CACHE) >= 200:
+            _IMG_CACHE.pop(next(iter(_IMG_CACHE)))
+        hit = _IMG_CACHE[u] = (r.content, ctype)
+    return Response(hit[0], media_type=hit[1], headers={"Cache-Control": "public, max-age=86400"})
+
+
 @app.get("/trip")
 async def trip_page():
     return FileResponse(WEB_DIR / "trip.html")
