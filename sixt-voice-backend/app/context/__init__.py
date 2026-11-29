@@ -86,6 +86,26 @@ class ContextService:
             pt["source"] = "offline estimate (live weather unavailable)"
         return pt
 
+    async def current_weather(self, name: str = "Munich") -> Optional[dict]:
+        """Real current conditions for the UI's decorative weather atmosphere.
+
+        Live mode only: offline mode returns None so the UI shows no effect rather than a made-up one.
+        The WEATHER_OVERRIDE demo knob is deliberately NOT applied here (it is not real weather)."""
+        if not self.live:
+            return None
+        import time as _time
+        p = await self.place(name)
+        if p is None:
+            return None
+        bucket = int(_time.time() // 600)  # refresh at most every 10 minutes
+        try:
+            cur = await self._memo(f"wxnow:{name.lower()}:{bucket}",
+                                   lambda: weather.live_current(self.client(), p.lat, p.lon))
+        except Exception as e:  # noqa: BLE001
+            log.info("current weather unavailable for %s: %s", name, e)
+            return None
+        return {**cur, "location": name, "label": weather.condition(cur["weather_code"]).capitalize()}
+
     async def weather_at(self, p: Place, start: date, end: date) -> dict:
         full = await self._memo(f"wx:{p.name.lower()}", lambda: self._window(p))
         if not weather.in_forecast_range(start, end):

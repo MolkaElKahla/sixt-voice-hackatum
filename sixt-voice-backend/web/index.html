@@ -3,85 +3,152 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <meta name="theme-color" content="#0a0a0b" />
-  <title>SIXT</title>
+  <meta name="theme-color" content="#09090b" />
+  <meta name="description" content="A voice-first SIXT mobility experience. Plan, compare and manage your journey in one conversation." />
+  <title>SIXT — Mobility, in conversation</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/static/style.css" />
 </head>
-<body data-phase="asleep">
+<body data-phase="asleep" data-booking-state="collecting">
   <div class="aurora" aria-hidden="true"></div>
+  <div class="grain" aria-hidden="true"></div>
 
   <header class="topbar">
-    <div class="brand">SIXT</div>
-    <nav class="tabs" aria-label="Sections">
-      <a class="tab on" href="/">Book</a>
-      <a class="tab" href="/trip">My trip</a>
+    <a class="brand" href="/" aria-label="SIXT home">SIXT<span class="brand-dot">.</span></a>
+    <div class="topbar-divider" aria-hidden="true"></div>
+    <span class="product-label">MOBILITY, REIMAGINED</span>
+    <nav class="tabs" aria-label="Main navigation">
+      <a class="tab on" href="/" aria-current="page">Discover</a>
+      <a class="tab" href="/trip">My journey</a>
     </nav>
-    <p id="conn" class="conn">Connecting</p>
+    <p id="conn" class="conn" role="status" aria-live="polite">Connecting</p>
   </header>
 
-  <main>
+  <main class="experience-shell">
     <div class="left">
-      <section class="stage glass">
-        <p id="status-line" class="eyebrow">Tap the orb, or say “Hello” or “Hey Sixt”</p>
+      <section class="stage glass" aria-labelledby="hero-title">
+        <div class="stage-topline">
+          <p class="eyebrow"><span class="live-dot"></span> YOUR PERSONAL MOBILITY ASSISTANT</p>
+          <p id="status-line" class="voice-state" aria-live="polite">Ready when you are</p>
+        </div>
+
+        <div class="hero-copy">
+          <p class="overline">THE NEXT WAY TO RENT</p>
+          <h1 id="hero-title">Your journey.<br /><span>Your voice.</span></h1>
+          <p class="hero-intro">Tell us where life is taking you. We’ll find the right car, shape the details and guide you all the way.</p>
+        </div>
 
         <div class="voice" data-phase-view>
+          <div class="voice-halo" aria-hidden="true"></div>
           <div class="wave" aria-hidden="true">
             <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
           </div>
-          <button id="orb" type="button" aria-label="Talk to Sixt">
-            <span class="orb-core">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a3.5 3.5 0 0 0 3.5-3.5v-5a3.5 3.5 0 1 0-7 0v5A3.5 3.5 0 0 0 12 15Zm6-3.5a1 1 0 1 0-2 0 4 4 0 0 1-8 0 1 1 0 1 0-2 0 6 6 0 0 0 5 5.92V20H9.5a1 1 0 1 0 0 2h5a1 1 0 1 0 0-2H13v-2.58A6 6 0 0 0 18 11.5Z"/></svg>
-            </span>
-          </button>
+          <!-- Voice activation is handled by the floating bottom control. -->
         </div>
 
-        <p id="you" class="you"></p>
+        <p id="voice-instruction" class="voice-instruction">Speak naturally. Your trip takes shape as we talk.</p>
+        <p id="you" class="you" aria-live="polite"></p>
         <p id="caption" class="caption" aria-live="polite"></p>
-        <p id="hint" class="hint"></p>
+        <p id="hint" class="hint" role="status" aria-live="polite"></p>
+        <p id="activity-line" class="activity-line" aria-live="polite" hidden></p>
 
         <div id="chips" class="chips" aria-live="polite"></div>
 
-        <form id="composer">
-          <label for="utterance">Or type</label>
-          <input id="utterance" name="utterance" autocomplete="off" enterkeyhint="send"
-                 placeholder="A comfortable BMW to Florence this weekend, with my dog" />
-          <button type="submit" aria-label="Send">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.4 20.4 21 12 3.4 3.6 3.4 10l12 2-12 2z"/></svg>
-          </button>
+        <form id="composer" autocomplete="off">
+          <label for="utterance">Your message</label>
+          <div class="composer-field">
+            <span class="composer-icon" aria-hidden="true">✳</span>
+            <input id="utterance" name="utterance" autocomplete="off" enterkeyhint="send"
+                   placeholder="A BMW for a weekend in Italy, with my dog…" />
+            <button type="submit" aria-label="Send message">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.4 20.4 21 12 3.4 3.6 3.4 10l12 2-12 2z"/></svg>
+            </button>
+          </div>
         </form>
 
-        <label class="language-picker" for="language">
-          <span>Voice language</span>
-          <select id="language" aria-label="Voice language">
-            <option value="en">English</option>
-            <option value="de">Deutsch</option>
-            <option value="fr">Français</option>
-          </select>
-        </label>
+        <div class="stage-footer">
+          <label class="language-picker" for="language">
+            <span>Conversation language</span>
+            <select id="language" aria-label="Conversation language">
+              <option value="en">English</option>
+              <option value="de">Deutsch</option>
+              <option value="fr">Français</option>
+            </select>
+          </label>
+          <span class="privacy-note"><span aria-hidden="true">◉</span> Microphone is active only while voice is switched on</span>
+        </div>
       </section>
 
-      <section id="cars-wrap" class="cars-wrap" hidden>
+      <section id="cars-wrap" class="cars-wrap" hidden aria-labelledby="cars-title">
         <div class="section-head">
-          <h2>Picked for your trip</h2>
-          <p id="cars-sub"></p>
+          <div>
+            <p class="overline">CURATED FOR YOUR ROUTE</p>
+            <h2 id="cars-title">The right car changes everything.</h2>
+          </div>
+          <div class="vehicle-weather-meta">
+            <p id="cars-sub"></p>
+            <p id="munich-weather" class="munich-weather" aria-live="polite" title="Current weather in Munich from Open-Meteo" hidden>
+              <span class="munich-weather-icon" aria-hidden="true"></span>
+              <span id="munich-weather-copy">Munich weather</span>
+              <span class="weather-live-dot" aria-label="Live weather"></span>
+            </p>
+          </div>
         </div>
         <div id="cars" class="cars"></div>
+        <div id="compare-bar" class="compare-bar" hidden>
+          <span id="compare-count">0 selected</span>
+          <span class="compare-help">Compare up to three vehicles</span>
+          <button id="compare-open" type="button" class="compare-open" disabled>Compare vehicles</button>
+        </div>
       </section>
     </div>
 
-    <aside class="ticket glass" aria-live="polite">
+    <aside class="ticket glass" aria-live="polite" aria-labelledby="trip-title">
       <div class="ticket-top">
-        <h2>Your trip</h2>
-        <p id="pill" class="pill">Waiting</p>
+        <div>
+          <p class="overline">YOUR LIVE TRIP BRIEF</p>
+          <h2 id="trip-title">The details, together.</h2>
+        </div>
+        <p id="pill" class="pill">Planning</p>
+      </div>
+      <p class="ticket-intro">As you talk, your journey takes shape here. Nothing is booked until you confirm.</p>
+      <div class="trip-progress" aria-label="Booking progress">
+        <div class="trip-progress-track"><span id="trip-progress-fill"></span></div>
+        <p id="trip-progress-note">Start with your destination and dates.</p>
       </div>
       <div id="card-body" class="card-body">
-        <p class="empty">Tell me where you're going. I'll fill this in as we talk.</p>
+        <div class="empty-state">
+          <span class="empty-orbit" aria-hidden="true">✳</span>
+          <p class="empty-title">A blank page. A better journey.</p>
+          <p class="empty">Share your plans naturally. I’ll organise the details as we go.</p>
+        </div>
       </div>
-      <button id="confirm" type="button" disabled>Confirm booking</button>
-      <p class="fine">Nothing is booked until you tap Confirm. Pay at pickup.</p>
-      <button id="reset" type="button" class="ghost">New booking</button>
+      <div class="ticket-bottom">
+        <button id="confirm" type="button" disabled>Confirm booking <span aria-hidden="true">↗</span></button>
+        <p id="confirm-note" class="fine">No booking is created until you review and confirm.</p>
+        <button id="reset" type="button" class="ghost">Start a new journey</button>
+      </div>
     </aside>
   </main>
+
+  <footer class="site-footer"><span>ONE CONVERSATION. THE WHOLE JOURNEY.</span><span>Built for the next generation of mobility.</span></footer>
+
+  <div class="voice-control-dock" role="group" aria-label="Voice assistant controls">
+    <button id="orb" type="button" aria-label="Turn microphone on" aria-pressed="false" aria-describedby="voice-control-hint">
+      <span class="orb-core" aria-hidden="true">
+        <span class="orb-rim"></span>
+        <span class="orb-gloss"></span>
+        <span class="orb-sheen"></span>
+        <span class="orb-center"></span>
+      </span>
+    </button>
+    <span class="voice-dock-copy">
+      <strong id="voice-control-state">VOICE OFF</strong>
+      <small id="voice-control-hint">Tap to start · tap again to stop</small>
+    </span>
+  </div>
 
   <script src="/static/app.js"></script>
   <script src="/static/ui.js"></script>

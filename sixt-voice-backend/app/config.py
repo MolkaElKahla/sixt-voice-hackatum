@@ -112,6 +112,10 @@ class Config:
     mock_weather: str = "auto"
     timezone: str = "Europe/Berlin"
     max_tool_steps: int = 8
+    # Context budget (tokens): prompt is compacted to fit before every LLM call; output is reserved separately
+    context_token_budget: int = 24000
+    context_reserve_output: int = 1500
+    context_keep_exchanges: int = 7
     ack_after_ms: int = 1200  # speak a neutral acknowledgment if nothing was said yet (0 = off)
     store_path: str = "data/journey.db"
     language: str = "en"
@@ -197,6 +201,9 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         mock_weather=(e("MOCK_WEATHER", "auto") or "auto").strip().lower(),
         timezone=(e("TIMEZONE", "Europe/Berlin") or "Europe/Berlin").strip(),
         max_tool_steps=_parse_int(e("MAX_TOOL_STEPS"), 8, "MAX_TOOL_STEPS", min_val=1),
+        context_token_budget=_parse_int(e("CONTEXT_TOKEN_BUDGET"), 24000, "CONTEXT_TOKEN_BUDGET", min_val=2000),
+        context_reserve_output=_parse_int(e("CONTEXT_RESERVE_OUTPUT"), 1500, "CONTEXT_RESERVE_OUTPUT", min_val=100),
+        context_keep_exchanges=_parse_int(e("CONTEXT_KEEP_EXCHANGES"), 7, "CONTEXT_KEEP_EXCHANGES", min_val=2),
         ack_after_ms=_parse_int(e("ACK_AFTER_MS"), 1200, "ACK_AFTER_MS", min_val=0),
         store_path=(e("STORE_PATH", "data/journey.db") or "data/journey.db").strip(),
         language=(e("AGENT_LANGUAGE", "en") or "en").strip().lower(),

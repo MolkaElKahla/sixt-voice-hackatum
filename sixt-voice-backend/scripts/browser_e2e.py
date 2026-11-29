@@ -112,14 +112,47 @@ async def spoken_in(cdp, turn_expr="currentTurn"):
     return await cdp.js(f"__events.filter(e => e.type==='speech' && e.turn_id===({turn_expr})).map(e => e.text)")
 
 
+WS_TAP = r"""
+window.__wsIn = [];
+const _WS = window.WebSocket;
+window.WebSocket = function (url, protocols) {
+  const sock = protocols ? new _WS(url, protocols) : new _WS(url);
+  if (String(url).endsWith('/ws')) sock.addEventListener('message', (m) => { try { window.__wsIn.push(JSON.parse(m.data)); } catch (_) {} });
+  return sock;
+};
+window.WebSocket.prototype = _WS.prototype;
+Object.assign(window.WebSocket, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });
+"""
+
+
 async def scenario(cdp):
     await cdp.call("Runtime.enable")
     await cdp.call("Page.enable")
+    await cdp.call("Page.addScriptToEvaluateOnNewDocument", source=WS_TAP)
     await cdp.call("Page.navigate", url=f"http://127.0.0.1:{PORT}/")
     ok = await cdp.until("typeof onEvent === 'function' && document.getElementById('conn').textContent === 'Live'", 30)
     check("page loads and connects", ok)
     await cdp.js(INSTRUMENT)
     await cdp.until("__events.length >= 0", 2)
+
+    print("\n voice switch (fake microphone device):")
+    await cdp.js("orb.click(); true")
+    on = await cdp.until("micOn === true && !!micStream && sttSocket !== null", 20)
+    check("tap 1: microphone + STT socket start", on)
+    await cdp.js("window.__track = micStream && micStream.getTracks()[0]; window.__stt = sttSocket; true")
+    await cdp.js("orb.click(); true")
+    off = await cdp.until("micOn === false && micStream === null && sttSocket === null && micCtx === null", 10)
+    check("tap 2: mic track stopped, STT socket and audio graph closed",
+          off and await cdp.js("__track && __track.readyState === 'ended' && __stt.readyState >= 2"))
+    # From here on speech recognition is simulated by calling the page's own handlers.
+    await cdp.js("micOn = true; sessionActive = true; true")
+
+    got_weather = await cdp.until("__wsIn.some(e => e.type === 'munich_weather')", 15)
+    w = await cdp.js("(__wsIn.find(e => e.type === 'munich_weather') || {}).weather")
+    print("   backend Munich weather:", w)
+    check("real current Munich weather pushed by the backend", got_weather and w and w.get("source") == "open-meteo", str(w))
+    check("UI weather follows the backend value", await cdp.js(
+        "document.getElementById('cars-wrap').dataset.weather !== undefined && !document.getElementById('munich-weather').hidden"))
 
     print("\n turn 1 (typed):")
     await cdp.js("input.value = 'I need a BMW for two people, travelling to Italy with my dog.'; form.requestSubmit(); true")
@@ -128,7 +161,7 @@ async def scenario(cdp):
     print("   SIXT:", " ".join(said or []))
     check("assistant spoke", bool(said))
     card = await cdp.js("cardBody.innerText")
-    check("card shows no invented pickup", "Pickup" not in (card or ""), card)
+    check("trip brief shows no invented pickup", "Pickup branch" not in (card or "") and "Pickup time" not in (card or ""), card)
     check("TTS requests were English", await cdp.js("__tts.length > 0 && __tts.every(r => r.lang === 'en')"))
 
     print("\n turn 2 (voice final, committed twice by STT):")
@@ -170,6 +203,79 @@ async def scenario(cdp):
     check("automatic stored in the trip", "automatic" in ((await cdp.js("JSON.stringify(draft)")) or ""))
     check("never two audio clips at once", (await cdp.js("__maxPlaying")) <= 1, str(await cdp.js("__maxPlaying")))
 
+    print("\n select a vehicle:")
+    await cdp.js("input.value = 'Yes, please reserve the BMW 520 Touring.'; form.requestSubmit(); true")
+    check("selection turn completes", await idle(cdp, 120))
+    print("   SIXT:", " ".join(await spoken_in(cdp) or []))
+    sel = await cdp.js("(draft.selected_offer || {}).title || null")
+    hero = await cdp.until("(() => { const s = document.querySelector('.selected-vehicle-scene');"
+                           " return s && !s.hidden && s.classList.contains('drive-in'); })()", 10)
+    hero_title = await cdp.js("(document.querySelector('.selected-vehicle-title') || {}).textContent || ''")
+    check("selected offer comes from the backend trip state", bool(sel), str(sel))
+    check("that exact vehicle drives into the hero stage", hero and bool(sel) and hero_title in sel, f"hero={hero_title!r} sel={sel!r}")
+
+    print("\n checkout categories:")
+    cats = await cdp.until("['.mileage-category','.protection-category','.addons-category'].every(c => document.querySelector(c))", 30)
+    check("mileage, protection and add-ons are separate categories", cats)
+    if cats:
+        async def configure(action_js, field):
+            n0 = await cdp.js("__events.filter(e => e.type==='booking_summary').length")
+            m0 = await cdp.js("__sent.filter(m => m.type==='configure_booking').length")
+            chosen = await cdp.js(action_js)
+            ok = await cdp.until(f"__sent.filter(m => m.type==='configure_booking').length > {m0}", 5)
+            msg = await cdp.js("__sent.filter(m => m.type==='configure_booking').slice(-1)[0]")
+            got = await cdp.until(f"__events.filter(e => e.type==='booking_summary').length > {n0} || "
+                                  f"__events.slice(-3).some(e => e.type==='error')", 30)
+            summ = await cdp.js("(__events.filter(e => e.type==='booking_summary').slice(-1)[0] || {}).summary")
+            shown = await cdp.js("(document.querySelector('.checkout-total strong') || {}).textContent || ''")
+            sent_value = msg.get(field) if field != "addons" else (chosen in (msg.get("addons") or []) or chosen in (msg.get("remove_addons") or []))
+            check(f"{field}: UI sent the chosen SIXT id ({chosen})", ok and (sent_value is True or sent_value == chosen), json.dumps(msg)[:200])
+            check(f"{field}: backend returned an exact SIXT total that the UI shows",
+                  got and bool(summ) and summ.get("total_display") == shown, f"summary={summ and summ.get('total_display')} shown={shown!r}")
+            return summ
+
+        await configure("(() => { const s = [...document.querySelectorAll('.mileage-category select')][0];"
+                        " const o = [...s.options].find(o => o.value && o.value !== s.value) || s.options[s.options.length-1];"
+                        " s.value = o.value; s.dispatchEvent(new Event('change')); return o.value; })()", "mileage")
+        await cdp.until("!configurationPending", 10)
+        await configure("(() => { const r = [...document.querySelectorAll('input[name=sixt-protection]')].find(r => !r.checked && !r.disabled);"
+                        " r.click(); return r.value; })()", "protection")
+        await cdp.until("!configurationPending", 10)
+        await configure("(() => { const l = document.querySelector('.addon-choice'); l.querySelector('input').click();"
+                        " return l.dataset.addonName; })()", "addons")
+        await cdp.until("!configurationPending", 10)
+
+        print("\n confirm (explicit customer action only):")
+        never_auto = await cdp.js("!__events.some(e => e.type==='confirmed')")
+        check("nothing confirmed before the customer taps Confirm", never_auto)
+        ready = await cdp.until("confirmBtn.disabled === false", 15)
+        check("Confirm enabled only once a SIXT summary is awaiting confirmation", ready and await cdp.js("draft.status === 'awaiting_confirmation' || bookingSummary !== null"))
+        await cdp.js("confirmBtn.click(); true")
+        conf = await cdp.until("__events.some(e => e.type==='confirmed')", 30)
+        check("confirmed only after the server's confirmed event", conf and await cdp.js("pill.textContent === 'Booked'"))
+
+    print("\n weather states (contract: window.SIXTWeatherUI.set):")
+    for mode in ("rain", "snow", "fog", "sun", "neutral"):
+        await cdp.js(f"window.SIXTWeatherUI.set({{condition: '{mode}', location: 'Munich'}}); true")
+        await asyncio.sleep(0.2)
+        state = await cdp.js("document.getElementById('cars-wrap').dataset.weather")
+        anim = await cdp.js("(() => { const el = document.querySelector('.selected-vehicle-runway') || document.querySelector('.car-img');"
+                            " return el ? getComputedStyle(el, '::before').animationName : 'no-element'; })()")
+        effect = anim not in ("none", "no-element")
+        check(f"{mode}: applied to cars + selected-vehicle stage", state == mode and (effect if mode != "neutral" else not effect), f"state={state} anim={anim}")
+    await cdp.js("window.dispatchEvent(new CustomEvent('sixt:munich-weather', {detail: {condition: 'snow', location: 'Munich'}})); true")
+    check("sixt:munich-weather event works", (await cdp.js("document.getElementById('cars-wrap').dataset.weather")) == "snow")
+    await cdp.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-reduced-motion", "value": "reduce"}])
+    anim = await cdp.js("(() => { const el = document.querySelector('.selected-vehicle-runway') || document.querySelector('.car-img');"
+                        " return el ? getComputedStyle(el, '::before').animationName : 'no-element'; })()")
+    check("prefers-reduced-motion turns the weather animation off", anim == "none", anim)
+    await cdp.call("Emulation.setEmulatedMedia", features=[])
+    await cdp.call("Emulation.setDeviceMetricsOverride", width=390, height=844, deviceScaleFactor=2, mobile=True)
+    await asyncio.sleep(0.5)
+    overflow = await cdp.js("document.documentElement.scrollWidth - window.innerWidth")
+    check("mobile 390 px: no horizontal overflow", overflow <= 1, f"overflow={overflow}px")
+    await cdp.call("Emulation.clearDeviceMetricsOverride")
+
     print("\n reset + German:")
     await cdp.js("resetBtn.click(); true")
     await asyncio.sleep(0.5)
@@ -196,7 +302,7 @@ async def main(chrome: str) -> int:
                 print(f"port {port} is already in use by another process; refusing to test against it")
                 return 2
     tmp = Path(tempfile.mkdtemp(prefix="sixt-e2e-"))
-    env = {**os.environ, "MCP_MODE": "mock", "CONTEXT_MODE": "offline", "STORE_PATH": str(tmp / "e2e.db"),
+    env = {**os.environ, "MCP_MODE": "mock", "CONTEXT_MODE": "live", "STORE_PATH": str(tmp / "e2e.db"),
            "MOCK_LATENCY": "0.3", "PYTHONIOENCODING": "utf-8"}
     server = subprocess.Popen([sys.executable, "-m", "uvicorn", "app.server:app", "--port", str(PORT)],
                               cwd=ROOT, env=env, stdout=open(tmp / "server.log", "wb"), stderr=subprocess.STDOUT)
@@ -213,6 +319,7 @@ async def main(chrome: str) -> int:
                     pass
                 await asyncio.sleep(0.5)
             browser = subprocess.Popen([chrome, "--headless=new", f"--remote-debugging-port={DEBUG_PORT}",
+                                        "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream",
                                         f"--user-data-dir={tmp / 'chrome'}", "--no-first-run",
                                         "--no-default-browser-check", "--autoplay-policy=no-user-gesture-required",
                                         "about:blank"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

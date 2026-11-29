@@ -8,11 +8,24 @@ the button sends {type:"confirm"}.
 const WAKE = /\b(?:(?:hey|hi|okay|ok)\s+sixt|hell?o+(?:\s+sixt)?)\b/i;
 const HELLO_ONLY = /^hell?o+(?:\s+sixt)?[.!?]*$/i;
 const TOOL_HINT = {
+  update_trip: "Updating your trip details.",
   update_booking_draft: "Noting that.",
-  get_trip_context: "Checking weather and the roads.",
-  search_vehicles: "Looking at what's free.",
-  get_quote: "Pricing that car.",
-  create_draft_booking: "Getting it ready for you.",
+  get_trip_context: "Checking the route and travel conditions.",
+  search_vehicles: "Searching the available fleet.",
+  select_vehicle: "Checking that vehicle.",
+  get_quote: "Calculating your rental price.",
+  configure_booking: "Updating your rental options.",
+  create_draft_booking: "Preparing the booking details.",
+};
+const TOOL_ACTIVITY = {
+  update_trip: "Updating your trip brief",
+  update_booking_draft: "Saving the booking details",
+  get_trip_context: "Checking route and travel conditions",
+  search_vehicles: "Searching the SIXT fleet",
+  select_vehicle: "Checking the selected vehicle",
+  get_quote: "Calculating the rental price",
+  configure_booking: "Recalculating your options",
+  create_draft_booking: "Preparing your booking",
 };
 
 const statusLine = document.getElementById("status-line");
@@ -28,12 +41,19 @@ const pill = document.getElementById("pill");
 const confirmBtn = document.getElementById("confirm");
 const resetBtn = document.getElementById("reset");
 const languageSelect = document.getElementById("language");
+const activityLine = document.getElementById("activity-line");
+const progressFill = document.getElementById("trip-progress-fill");
+const progressNote = document.getElementById("trip-progress-note");
+const confirmNote = document.getElementById("confirm-note");
+const voiceDockState = document.getElementById("voice-control-state");
+const voiceDockHint = document.getElementById("voice-control-hint");
 
 const PHASE_COPY = {
-  asleep: "Tap the orb, or say Hello or Hey Sixt.",
-  listening: "Listening",
-  thinking: "Thinking",
-  speaking: "Speaking",
+  asleep: "Ready when you are",
+  listening: "Listening · go ahead",
+  thinking: "Working on your request",
+  speaking: "SIXT is speaking",
+  error: "Connection needs attention",
 };
 
 let ws = null;
@@ -45,6 +65,9 @@ let armedByTap = false;
 let clientTurnSeq = 0;
 let pendingClientTurn = null; // submitted, waiting for the server's turn_started
 let currentTurn = null;       // the server turn whose speech we play (null = play nothing)
+let lastPlaybackEnd = 0;
+const STOP_WORDS = /^(wait|stop|hold on|sorry|no|nein|warte|stopp|moment|attends|arr[eê]te|non)\b/i;
+const NOISE = /^(?:\s|[.,!?…-])*(?:(?:uh+|um+|uhm+|hmm+|hm+|mm+|ah+|eh+|er+|erm+|oh+|ähm?|äh|euh+|thank you\.?|thanks for watching|you)(?:\s|[.,!?…-])*)*$/i;
 let draft = {};
 let captionParts = [];
 let spokenRecently = [];
@@ -53,9 +76,6 @@ let speechBuf = new Map();
 let playTurn = null;
 let playing = false;
 let currentAudio = null;
-let lastPlaybackEnd = 0;
-const STOP_WORDS = /^(wait|stop|hold on|sorry|no|nein|warte|stopp|moment|attends|arr[eê]te|non)\b/i;
-const NOISE = /^(?:\s|[.,!?…-])*(?:(?:uh+|um+|uhm+|hmm+|hm+|mm+|ah+|eh+|er+|erm+|oh+|ähm?|äh|euh+|thank you\.?|thanks for watching|you)(?:\s|[.,!?…-])*)*$/i;
 const audioBuf = new Map(); // seq -> Promise<objectURL|null>: sentences are synthesised in parallel, played in order
 function fetchAudio(text, lang) {
   const ctl = new AbortController();
@@ -96,7 +116,7 @@ function stripWake(text) {
 }
 
 // Is this transcript our own voice coming back through the mic? Stricter while we are (or just were)
-// speaking: short fragments that are contained in what we said count as echo then.
+// speaking: short fragments contained in what we said count as echo then.
 function isEcho(text) {
   const n = norm(text);
   if (!n) return false;
@@ -117,14 +137,104 @@ function isNoise(text) {
   return !/[A-Za-zÀ-ÿ0-9]/.test(t) || NOISE.test(t);
 }
 
+function showYou(text, interim) {
+  youEl.textContent = text;
+  youEl.classList.toggle("interim", !!interim);
+}
+
+function setVoiceLevel(level) {
+  const safe = Number.isFinite(level) ? Math.max(0, Math.min(1, level)) : 0;
+  document.documentElement.style.setProperty("--voice-level", safe.toFixed(3));
+}
+
+let voiceMeterFrame = 0;
+let outputAudioContext = null;
+let outputMeterNodes = null;
+function stopVoiceMeter() {
+  if (voiceMeterFrame) cancelAnimationFrame(voiceMeterFrame);
+  voiceMeterFrame = 0;
+  if (outputMeterNodes) {
+    try {
+      outputMeterNodes.source.disconnect();
+      // The analyser is only a visual meter. Disconnecting it must never mute TTS.
+      outputMeterNodes.source.connect(outputAudioContext.destination);
+    } catch (_) {}
+    try { outputMeterNodes.analyser.disconnect(); } catch (_) {}
+    outputMeterNodes = null;
+  }
+  setVoiceLevel(0);
+}
+
+function meterPlayback(audio, token) {
+  try {
+    outputAudioContext ||= new AudioContext();
+    if (outputAudioContext.state === "suspended") outputAudioContext.resume().catch(() => {});
+    stopVoiceMeter();
+    const source = outputAudioContext.createMediaElementSource(audio);
+    const analyser = outputAudioContext.createAnalyser();
+    analyser.fftSize = 256;
+    source.connect(analyser);
+    analyser.connect(outputAudioContext.destination);
+    outputMeterNodes = { source, analyser };
+    const samples = new Uint8Array(analyser.fftSize);
+    const tick = () => {
+      if (currentAudio !== token || !playing) return;
+      analyser.getByteTimeDomainData(samples);
+      let sum = 0;
+      for (const sample of samples) {
+        const v = (sample - 128) / 128;
+        sum += v * v;
+      }
+      const rms = Math.sqrt(sum / samples.length);
+      setVoiceLevel(Math.max(0, Math.min(1, (rms - 0.006) * 7.5)));
+      voiceMeterFrame = requestAnimationFrame(tick);
+    };
+    tick();
+  } catch (_) {
+    // Playback remains fully functional if Web Audio metering is unavailable.
+  }
+}
+
+function syncVoiceDock() {
+  if (orb) {
+    orb.setAttribute("aria-pressed", micOn ? "true" : "false");
+    orb.setAttribute("aria-label", micOn ? "Turn microphone off" : "Turn microphone on");
+    orb.dataset.active = micOn ? "true" : "false";
+    orb.dataset.phase = phase;
+  }
+  if (voiceDockState) {
+    voiceDockState.textContent = micStarting ? "CONNECTING"
+      : phase === "thinking" ? "SIXT IS THINKING"
+      : phase === "speaking" ? "SIXT IS SPEAKING"
+      : phase === "error" ? "VOICE UNAVAILABLE"
+      : micOn ? "LISTENING" : "VOICE OFF";
+  }
+  if (voiceDockHint) {
+    voiceDockHint.textContent = micStarting ? "Connecting to your microphone…"
+      : micOn ? "Tap the orange circle to switch the microphone off"
+      : phase === "thinking" ? "Assistant is working · microphone off"
+      : phase === "speaking" ? "Assistant is speaking · microphone off"
+      : phase === "error" ? "Check permissions or continue by typing"
+      : "Tap the orange circle to start speaking";
+  }
+}
+
 function setPhase(next) {
   phase = next;
   document.body.dataset.phase = next;
   statusLine.textContent = PHASE_COPY[next] || next;
+  if (next !== "listening" && next !== "speaking") stopVoiceMeter();
+  syncVoiceDock();
 }
 
 function setHint(text) {
   hintEl.textContent = text || "";
+}
+
+function setActivity(text) {
+  if (!activityLine) return;
+  activityLine.textContent = text || "";
+  activityLine.hidden = !text;
 }
 
 function setConn(text, live) {
@@ -160,7 +270,7 @@ function sendHello(extra) {
 }
 
 // Only an explicit choice in the dropdown is remembered across conversations; a language the server
-// detected mid-conversation applies to this session only (never leaks into the next conversation).
+// detected mid-conversation applies to this session only.
 function setConversationLanguage(language, notifyServer = true, persist = notifyServer) {
   if (!["en", "de", "fr"].includes(language)) return;
   const changed = language !== conversationLanguage;
@@ -225,6 +335,7 @@ async function reverseCity(lat, lon) {
 }
 
 function cancelPlayback() {
+  stopVoiceMeter();
   speechBuf.clear();
   audioBuf.clear();
   expectedSeq = 0;
@@ -232,11 +343,6 @@ function cancelPlayback() {
   playing = false;
   window.speechSynthesis.cancel();
   if (currentAudio) { try { currentAudio.audio && currentAudio.audio.pause(); } catch (_) {} currentAudio = null; }
-}
-
-function showYou(text, interim) {
-  youEl.textContent = text;
-  youEl.classList.toggle("interim", !!interim);
 }
 
 function submitUtterance(raw, alts = []) {
@@ -248,7 +354,7 @@ function submitUtterance(raw, alts = []) {
   }
   sessionActive = true;
   cancelPlayback();
-  // Nothing from any earlier turn may play from now on; we wait for the server to acknowledge this one.
+  // Nothing from any earlier turn may play from now on; wait for the server to acknowledge this one.
   clientTurnSeq += 1;
   pendingClientTurn = `c${Date.now().toString(36)}-${clientTurnSeq}`;
   currentTurn = null;
@@ -285,20 +391,21 @@ function notePartial(text) {
 
 // Interim transcripts are display + speculative prefetch only; they never become user messages.
 function onInterim(raw) {
-  if (isEcho(raw)) return;
+  if (!micOn || isEcho(raw)) return;
   const woke = WAKE.test(raw);
   const command = stripWake(raw);
   const inSession = sessionActive || armedByTap || woke;
   if (!inSession || !command) return;
   const words = command.split(/\s+/).filter(Boolean);
   // Barge in only while our voice is actually playing. While we are still thinking, the customer is
-  // simply continuing their sentence: the final transcript will be merged into the same turn server-side.
+  // simply continuing their sentence: the final transcript is merged into the same turn server-side.
   if (playing && (words.length >= 2 || STOP_WORDS.test(command))) beginBarge();
   notePartial(command);
   if (phase !== "speaking") showYou(command, true);
 }
 
 function onFinal(raw, alts = []) {
+  if (!micOn) return;
   const text = (raw || "").trim();
   if (!text || isEcho(text)) return;
   if (isNoise(text)) {
@@ -330,6 +437,7 @@ process(i){const c=i[0][0];if(!c)return true;for(let k=0;k<c.length;k++){const v
 this.b[this.n++]=v<0?v*32768:v*32767;if(this.n===1600){this.port.postMessage(this.b.slice().buffer);this.n=0}}return true}}
 registerProcessor("pcm16",P)`;
 let micStream = null, micCtx = null, sttSocket = null, sttRetry = null;
+let micNodes = null;
 
 function openStt() {
   clearTimeout(sttRetry);
@@ -344,9 +452,11 @@ function openStt() {
     if (ev.type === "partial") onInterim(ev.text);
     else if (ev.type === "final") onFinal(ev.text, []);
     else if (ev.type === "error") {
-      if (ev.code === "no_key") { micOn = false; setHint("Speech recognition needs ELEVENLABS_API_KEY on the server. Type instead."); }
-      else if (ev.code === "quota_exceeded") { micOn = false; setHint("ElevenLabs credits exhausted. Type instead."); }
-      else setHint("Speech recognition hiccup. Reconnecting...");
+      if (ev.code === "no_key") {
+        stopMic().then(() => setHint("Speech recognition needs ELEVENLABS_API_KEY on the server. Type instead."));
+      } else if (ev.code === "quota_exceeded") {
+        stopMic().then(() => setHint("ElevenLabs credits exhausted. Type instead."));
+      } else setHint("Speech recognition hiccup. Reconnecting...");
     }
   };
   sock.onclose = () => { if (sttSocket === sock) sttSocket = null; if (micOn) sttRetry = setTimeout(openStt, 700); };
@@ -356,32 +466,107 @@ let micStarting = false;
 async function ensureMic() {
   if (micOn || micStarting) return;
   micStarting = true;
-  try { await startMic(); } finally { micStarting = false; }
+  syncVoiceDock();
+  try { await startMic(); } finally { micStarting = false; syncVoiceDock(); }
+}
+
+async function stopMic() {
+  micOn = false;
+  micStarting = false;
+  clearTimeout(sttRetry);
+  sttRetry = null;
+  if (sttSocket) {
+    const socket = sttSocket;
+    sttSocket = null;
+    socket.onclose = null;
+    try { socket.close(1000, "Microphone disabled by user"); } catch (_) { /* already closed */ }
+  }
+  if (micNodes) {
+    try { micNodes.source.disconnect(); } catch (_) {}
+    try { micNodes.worklet.disconnect(); } catch (_) {}
+    try { micNodes.mute.disconnect(); } catch (_) {}
+    micNodes = null;
+  }
+  if (micStream) {
+    micStream.getTracks().forEach((track) => track.stop());
+    micStream = null;
+  }
+  const ctx = micCtx;
+  micCtx = null;
+  if (ctx && ctx.state !== "closed") {
+    try { await ctx.close(); } catch (_) { /* best-effort audio cleanup */ }
+  }
+  clearTimeout(partialTimer);
+  partialTimer = null;
+  lastPartial = "";
+  setVoiceLevel(0);
+  if (phase === "listening") setPhase("asleep");
+  else syncVoiceDock();
 }
 
 async function startMic() {
   if (!navigator.mediaDevices?.getUserMedia || !window.AudioWorkletNode) {
-    setHint("This browser can't capture the microphone. Type the trip instead.");
+    setPhase("error");
+    setHint("This browser can't capture the microphone. Type your trip instead.");
     return;
   }
+
   try {
     micStream = await navigator.mediaDevices.getUserMedia({
       audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     });
-  } catch (_) {
-    setHint("Mic is blocked. Type the trip instead.");
-    return;
+    micCtx = new AudioContext({ sampleRate: 16000 }); // Resample mic audio to the STT service's 16 kHz input.
+    const url = URL.createObjectURL(new Blob([WORKLET], { type: "application/javascript" }));
+    try {
+      await micCtx.audioWorklet.addModule(url);
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+    await micCtx.resume();
+
+    const source = micCtx.createMediaStreamSource(micStream);
+    const node = new AudioWorkletNode(micCtx, "pcm16");
+    node.port.onmessage = (e) => {
+      const frame = e.data;
+      if (sttSocket?.readyState === WebSocket.OPEN) sttSocket.send(frame);
+
+      // The listening waveform is driven by the same real microphone PCM sent to STT.
+      if (phase === "listening") {
+        const pcm = new Int16Array(frame);
+        let sum = 0;
+        for (let i = 0; i < pcm.length; i++) {
+          const sample = pcm[i] / 32768;
+          sum += sample * sample;
+        }
+        const rms = Math.sqrt(sum / Math.max(1, pcm.length));
+        setVoiceLevel(Math.max(0, Math.min(1, (rms - 0.004) * 11)));
+      }
+    };
+
+    // Keep the worklet in the active audio graph without monitoring the user's mic.
+    const mute = micCtx.createGain();
+    mute.gain.value = 0;
+    source.connect(node);
+    node.connect(mute);
+    mute.connect(micCtx.destination);
+    micNodes = { source, worklet: node, mute };
+
+    micOn = true;
+    rec = { restart() { try { sttSocket?.close(); } catch (_) { /* reconnects with the new language */ } } };
+    openStt();
+  } catch (error) {
+    micOn = false;
+    micStream?.getTracks().forEach((track) => track.stop());
+    micStream = null;
+    if (micCtx && micCtx.state !== "closed") {
+      try { await micCtx.close(); } catch (_) { /* best-effort cleanup */ }
+    }
+    micCtx = null;
+    micNodes = null;
+    setPhase("error");
+    syncVoiceDock();
+    setHint("Microphone setup failed. Check browser permissions or type your trip instead.");
   }
-  micCtx = new AudioContext({ sampleRate: 16000 }); // the browser resamples the mic to 16 kHz for us
-  const url = URL.createObjectURL(new Blob([WORKLET], { type: "application/javascript" }));
-  await micCtx.audioWorklet.addModule(url);
-  URL.revokeObjectURL(url);
-  const node = new AudioWorkletNode(micCtx, "pcm16");
-  node.port.onmessage = (e) => { if (sttSocket?.readyState === WebSocket.OPEN) sttSocket.send(e.data); };
-  micCtx.createMediaStreamSource(micStream).connect(node);
-  micOn = true;
-  rec = { restart() { try { sttSocket?.close(); } catch (_) { /* reconnects with the new language */ } } };
-  openStt();
 }
 
 function pickVoice(language = conversationLanguage, locale = ttsLocale) {
@@ -409,7 +594,7 @@ function pump() {
   if (playing || !speechBuf.has(expectedSeq)) {
     if (!playing && speechBuf.size === 0 && awaitingListen && sessionActive) {
       awaitingListen = false;
-      setPhase("listening");
+      setPhase(micOn ? "listening" : "asleep");
     }
     return;
   }
@@ -425,12 +610,13 @@ function pump() {
   const token = {};
   currentAudio = token;
   // Exactly one completion per sentence: onerror + play().catch can both fire, and a second done()
-  // used to start the next sentence while another was already playing (overlapping audio).
+  // used to start the next sentence while another was still playing (overlapping audio).
   let finished = false;
   const done = () => {
     if (finished || currentAudio !== token) return;
     finished = true;
     currentAudio = null;
+    stopVoiceMeter();
     playing = false;
     lastPlaybackEnd = Date.now();
     pump();
@@ -442,13 +628,16 @@ function pump() {
     setTimeout(done, Math.min(4000, 400 + text.length * 45));
   };
   pending.then((url) => {
-    if (currentAudio !== token) return; // cancelled meanwhile
+    if (currentAudio !== token) {
+      if (url) URL.revokeObjectURL(url);
+      return; // cancelled meanwhile
+    }
     if (!url) return fallback();
     const audio = new Audio(url);
     token.audio = audio;
     audio.onended = () => { URL.revokeObjectURL(url); done(); };
     audio.onerror = fallback;
-    audio.play().catch(fallback);
+    audio.play().then(() => meterPlayback(audio, token)).catch(fallback);
   });
 }
 
@@ -474,6 +663,15 @@ function adoptTurn(turnId) {
     playTurn = turnId;
     captionParts = [];
   }
+}
+
+// Values the customer did not state exactly are labelled, so nothing assumed looks confirmed.
+// Works for both the full TripState (slot_meta) and the compact draft view (assumed / unclear).
+function slotMeta(d, key) {
+  const m = (d.slot_meta || {})[key];
+  if ((d.unclear || []).includes(key) || m?.ambiguous) return "To confirm · the date you gave can mean two days";
+  if ((d.assumed || []).includes(key) || m?.status === "inferred") return "Time assumed · tell me if you prefer another";
+  return undefined;
 }
 
 function when(iso) {
@@ -517,13 +715,35 @@ function sectionTitle(text) {
   cardBody.append(title);
 }
 
-function appendSelect(label, options, selected, onChange) {
+function checkoutCategory(title, description, className = "") {
+  const section = document.createElement("section");
+  section.className = `checkout-category ${className}`.trim();
+  const heading = document.createElement("div");
+  heading.className = "checkout-category-head";
+  const headingText = document.createElement("h4");
+  headingText.textContent = title;
+  const supporting = document.createElement("p");
+  supporting.textContent = description;
+  heading.append(headingText, supporting);
+  section.append(heading);
+  cardBody.append(section);
+  return section;
+}
+
+function appendSelect(label, options, selected, onChange, parent = cardBody) {
   const wrap = document.createElement("label");
   wrap.className = "review-control";
   const title = document.createElement("span");
   title.textContent = label;
   const select = document.createElement("select");
   select.disabled = configurationPending || draft.status === "confirmed";
+  if (!selected) {
+    const placeholder = document.createElement("option");
+    placeholder.value = "";
+    placeholder.textContent = "Select an option";
+    placeholder.selected = true;
+    select.append(placeholder);
+  }
   for (const item of options) {
     const option = document.createElement("option");
     option.value = item.value;
@@ -533,110 +753,234 @@ function appendSelect(label, options, selected, onChange) {
   }
   select.addEventListener("change", () => onChange(select.value));
   wrap.append(title, select);
-  cardBody.append(wrap);
+  parent.append(wrap);
+}
+
+function optionDescription(item) {
+  return item.description || item.details || item.coverage_description || item.subtitle || item.short_description || "";
+}
+
+function optionCode(item) {
+  return item.code ?? item.id ?? "";
 }
 
 function renderBookingReview() {
   if (!bookingOptions) return;
-  sectionTitle(bookingSummary ? "Review and edit before confirming" : "Choose options");
+  sectionTitle("Configure your rental");
 
   const days = Number(bookingOptions.days || selectedOffer?.days || 0);
   const baseTotal = Number(bookingOptions.total ?? selectedOffer?.total);
   const perDay = selectedOffer?.per_day != null
     ? Number(selectedOffer.per_day)
     : (days > 0 && Number.isFinite(baseTotal) ? baseTotal / days : null);
-  cardBody.append(row("Vehicle price per day", perDay == null
-    ? "Price unavailable" : `${formatMoney(perDay, bookingOptions.currency)} / day`));
-  if (days) cardBody.append(row("Rental length", `${days} ${days === 1 ? "day" : "days"}`));
-  if (Number.isFinite(baseTotal)) cardBody.append(row("Vehicle rental", formatMoney(baseTotal, bookingOptions.currency)));
+  const base = document.createElement("div");
+  base.className = "checkout-base-summary";
+  const vehiclePrice = document.createElement("div");
+  vehiclePrice.className = "checkout-base-price";
+  vehiclePrice.innerHTML = `<span>Vehicle rental</span><strong>${Number.isFinite(baseTotal) ? formatMoney(baseTotal, bookingOptions.currency) : "Price unavailable"}</strong>`;
+  const rentalMeta = document.createElement("p");
+  rentalMeta.textContent = [
+    perDay == null ? "Daily rate unavailable" : `${formatMoney(perDay, bookingOptions.currency)} per day`,
+    days ? `${days} ${days === 1 ? "day" : "days"}` : "",
+  ].filter(Boolean).join(" · ");
+  base.append(vehiclePrice, rentalMeta);
+  cardBody.append(base);
 
-  const summaryMileage = bookingSummary?.mileage;
-  const mileage = bookingOptions.mileage || [];
+  // STEP 5 — mileage plan. All option labels and prices come from the SIXT payload.
+  const mileage = bookingOptions.mileage?.length ? bookingOptions.mileage : (bookingOptions.mileage_options || []);
   if (mileage.length) {
-    const current = mileage.find((item) => item.name === summaryMileage || item.code === summaryMileage)
-      || mileage.find((item) => item.selected) || mileage[0];
-    appendSelect("Mileage", mileage.map((item) => ({
-      value: item.code,
-      label: `${item.name} · ${optionPrice(item)}`,
-    })), current.code, (code) => configureSelection({ mileage: code }));
+    const category = checkoutCategory("Mileage plan", "Choose how much distance is included.", "mileage-category");
+    const summaryMileage = bookingSummary?.mileage;
+    const current = mileage.find((item) => item.name === summaryMileage || item.code === summaryMileage || item.id === summaryMileage)
+      || mileage.find((item) => item.selected);
+    appendSelect("Mileage allowance", mileage.map((item) => ({
+      value: String(optionCode(item)),
+      label: `${item.name || "Mileage option"} · ${optionPrice(item)}`,
+    })), current ? String(optionCode(current)) : "", (code) => configureSelection({ mileage: code }), category);
   }
 
-  const protection = bookingOptions.protection || [];
+  // STEP 6 — insurance/protection is its own category, never mixed with extras.
+  const protection = bookingOptions.protection?.length ? bookingOptions.protection
+    : bookingOptions.insurance?.length ? bookingOptions.insurance
+      : (bookingOptions.protection_options || []);
   if (protection.length) {
-    const current = protection.find((item) => item.name === bookingSummary?.protection || item.code === bookingSummary?.protection)
-      || protection.find((item) => item.selected) || protection.find((item) => (item.amount || 0) === 0)
-      || protection[0];
-    appendSelect("Protection", protection.map((item) => ({
-      value: item.code,
-      label: `${item.name} · ${optionPrice(item)}`,
-    })), current.code, (code) => configureSelection({ protection: code }));
+    const group = document.createElement("div");
+    group.className = "protection-options";
+    const category = checkoutCategory("Insurance & protection", "Compare the cover options available for this rental.", "protection-category");
+    category.append(group);
+    const summaryProtection = bookingSummary?.protection;
+    const chosen = protection.find((item) => item.name === summaryProtection || optionCode(item) === summaryProtection)
+      || protection.find((item) => item.selected === true);
+    for (const item of protection) {
+      const code = String(optionCode(item));
+      const label = document.createElement("label");
+      label.className = "protection-option";
+      const radio = document.createElement("input");
+      radio.type = "radio";
+      radio.name = "sixt-protection";
+      radio.value = code;
+      radio.checked = !!chosen && (chosen === item || (optionCode(chosen) && optionCode(chosen) === optionCode(item)));
+      radio.disabled = configurationPending || draft.status === "confirmed" || !code;
+      const copy = document.createElement("span");
+      copy.className = "protection-copy";
+      const name = document.createElement("strong");
+      name.textContent = item.name || "Protection option";
+      const description = document.createElement("small");
+      description.textContent = optionDescription(item);
+      const price = document.createElement("b");
+      price.className = "option-price";
+      price.textContent = optionPrice(item);
+      copy.append(name);
+      if (description.textContent) copy.append(description);
+      label.append(radio, copy, price);
+      radio.addEventListener("change", () => configureSelection({ protection: code }));
+      group.append(label);
+    }
   }
 
-  const addons = bookingOptions.addons || [];
+  // STEP 7 — paid extras remain individually opt-in and visually separate.
+  const addons = bookingOptions.addons?.length ? bookingOptions.addons : (bookingOptions.add_ons || []);
   if (addons.length) {
-    sectionTitle("Add-ons");
+    const group = document.createElement("div");
+    group.className = "addon-options";
+    const category = checkoutCategory("Extras & add-ons", "Add only what you need. Every extra is optional.", "addons-category");
+    category.append(group);
     const savedAddons = draft.booking_config?.addons || {};
+    const summaryAddons = bookingSummary?.add_ons || [];
     for (const item of addons) {
+      const key = item.name || item.code || item.id || "";
       const selected = bookingSummary
-        ? (bookingSummary.add_ons || []).includes(item.name)
-        : (Object.hasOwn(savedAddons, item.name) || item.selected === true);
+        ? summaryAddons.includes(item.name) || summaryAddons.includes(item.code) || summaryAddons.includes(item.id)
+        : ((savedAddons[key] != null && savedAddons[key] !== false && savedAddons[key] !== 0)
+          || item.selected === true);
       const wrap = document.createElement("label");
       wrap.className = "addon-choice";
+      wrap.dataset.addonName = key;
       const checkbox = document.createElement("input");
       checkbox.type = "checkbox";
       checkbox.checked = selected;
       checkbox.disabled = configurationPending || draft.status === "confirmed";
-      const text = document.createElement("span");
-      text.textContent = `${item.name} · ${optionPrice(item)}`;
+      const copy = document.createElement("span");
+      copy.className = "addon-copy";
+      const name = document.createElement("strong");
+      name.textContent = item.name || "Optional extra";
+      const description = document.createElement("small");
+      description.textContent = optionDescription(item);
+      copy.append(name);
+      if (description.textContent) copy.append(description);
+      const price = document.createElement("b");
+      price.className = "option-price";
+      price.textContent = optionPrice(item);
       checkbox.addEventListener("change", () => configureSelection());
-      wrap.append(checkbox, text);
-      cardBody.append(wrap);
+      wrap.append(checkbox, copy, price);
+      group.append(wrap);
     }
   }
 
   if (bookingSummary) {
-    sectionTitle("Price breakdown");
+    const category = checkoutCategory("Price breakdown", "A transparent summary of the current configuration.", "checkout-summary-category");
     for (const line of bookingSummary.lines || []) {
-      cardBody.append(row(line.label || "Rental item",
-        line.amount == null ? "Price unavailable" : formatMoney(line.amount, bookingSummary.currency)));
+      const rowEl = row(line.label || "Rental item",
+        line.amount == null ? "Price unavailable" : formatMoney(line.amount, bookingSummary.currency));
+      category.append(rowEl);
     }
-    cardBody.append(row("Total due at pickup", bookingSummary.total_display));
+    const total = document.createElement("div");
+    total.className = "checkout-total";
+    const totalLabel = document.createElement("span");
+    totalLabel.textContent = "Total due at pickup";
+    const totalValue = document.createElement("strong");
+    totalValue.textContent = bookingSummary.total_display || "Price unavailable";
+    total.append(totalLabel, totalValue);
+    category.append(total);
     const note = document.createElement("p");
     note.className = "review-note";
     note.textContent = "Options remain editable until you confirm.";
-    cardBody.append(note);
+    category.append(note);
   }
 }
 
 function configureSelection(overrides = {}) {
-  if (!bookingOptions || draft.status === "confirmed") return;
-  const controls = [...cardBody.querySelectorAll(".addon-choice")];
-  const addons = (bookingOptions.addons || []).filter((_, index) => controls[index]?.querySelector("input")?.checked)
-    .map((item) => item.name);
-  const removeAddons = (bookingOptions.addons || []).filter((_, index) => !controls[index]?.querySelector("input")?.checked)
-    .map((item) => item.name);
-  const mileageSelect = [...cardBody.querySelectorAll(".review-control")].find((item) => item.querySelector("span")?.textContent === "Mileage")?.querySelector("select");
-  const protectionSelect = [...cardBody.querySelectorAll(".review-control")].find((item) => item.querySelector("span")?.textContent === "Protection")?.querySelector("select");
-  configurationPending = true;
-  confirmBtn.disabled = true;
-  setHint("Updating your options and total…");
-  send({
+  if (!bookingOptions || draft.status === "confirmed" || configurationPending) return;
+  const availableAddons = bookingOptions.addons?.length ? bookingOptions.addons : (bookingOptions.add_ons || []);
+  const addons = availableAddons
+    .filter((item) => {
+      const control = [...cardBody.querySelectorAll("[data-addon-name]")]
+        .find((el) => el.dataset.addonName === (item.name || item.code || item.id || ""));
+      return !!control?.querySelector("input")?.checked;
+    })
+    .map((item) => item.name || item.code || item.id);
+  const removeAddons = availableAddons
+    .filter((item) => !addons.includes(item.name || item.code || item.id))
+    .map((item) => item.name || item.code || item.id);
+  const mileageSelect = [...cardBody.querySelectorAll(".review-control")]
+    .find((item) => item.querySelector("span")?.textContent === "Mileage allowance")?.querySelector("select");
+  const protectionRadio = cardBody.querySelector('input[name="sixt-protection"]:checked');
+  const payload = {
     type: "configure_booking",
-    mileage: overrides.mileage || mileageSelect?.value,
-    protection: overrides.protection || protectionSelect?.value,
     addons,
     remove_addons: removeAddons,
     user_requested: true,
-  });
+  };
+  const mileageCode = overrides.mileage ?? mileageSelect?.value;
+  const protectionCode = overrides.protection ?? protectionRadio?.value;
+  if (mileageCode) payload.mileage = mileageCode;
+  if (protectionCode) payload.protection = protectionCode;
+  configurationPending = true;
+  confirmBtn.disabled = true;
+  setHint("Updating your options and total…");
+  send(payload);
   renderDraft(draft);
 }
-
 const PILL = {
-  collecting: ["Building the trip", ""],
-  quoted: ["Priced", ""],
-  awaiting_confirmation: ["Ready for you", "ready"],
+  collecting: ["Planning", ""],
+  quoted: ["Quote ready", ""],
+  awaiting_confirmation: ["Review & confirm", "ready"],
   confirmed: ["Booked", "done"],
 };
+
+function fieldSection(title, items, kind = "detail") {
+  const valid = items.filter((item) => item && item.value !== null && item.value !== undefined && String(item.value).trim() !== "");
+  if (!valid.length) return;
+  const section = document.createElement("section");
+  section.className = "field-section";
+  const heading = document.createElement("h3");
+  heading.className = "field-section-title";
+  heading.textContent = title;
+  section.append(heading);
+  for (const item of valid) {
+    const line = document.createElement("div");
+    line.className = "field-row";
+    const copy = document.createElement("div");
+    copy.className = "field-copy";
+    const label = document.createElement("span");
+    label.className = "field-label";
+    label.textContent = item.label;
+    const value = document.createElement("strong");
+    value.className = "field-value";
+    value.textContent = String(item.value);
+    const meta = document.createElement("span");
+    meta.className = "field-meta" + (kind === "context" ? " context" : "");
+    meta.textContent = item.meta || (kind === "context" ? "Assistant context" : "From your trip details");
+    copy.append(label, value, meta);
+    line.append(copy);
+    if (item.editPrompt && draft.status !== "confirmed") {
+      const edit = document.createElement("button");
+      edit.type = "button";
+      edit.className = "field-edit";
+      edit.textContent = "Edit";
+      edit.setAttribute("aria-label", `Edit ${item.label}`);
+      edit.addEventListener("click", () => {
+        input.value = item.editPrompt;
+        input.focus();
+        input.scrollIntoView({ behavior: "smooth", block: "center" });
+        setHint(`Tell me the updated ${item.label.toLowerCase()} and I’ll revise it.`);
+      });
+      line.append(edit);
+    }
+    section.append(line);
+  }
+  cardBody.append(section);
+}
 
 function renderDraft(d) {
   cardBody.replaceChildren();
@@ -644,60 +988,97 @@ function renderDraft(d) {
   const [label, cls] = PILL[status] || [status, ""];
   pill.textContent = label;
   pill.className = "pill" + (cls ? " " + cls : "");
+  document.body.dataset.bookingState = status;
 
-  const lines = [];
-  // Values the customer did not state exactly are marked, so nothing assumed looks confirmed.
-  const flag = (key, text) => {
-    if ((d.unclear || []).includes(key)) return `${text} (to confirm)`;
-    if ((d.assumed || []).includes(key)) return `${text} (time assumed)`;
-    return text;
-  };
-  if (d.pickup_location) lines.push(["Pickup", d.pickup_location]);
-  if (d.pickup_location) lines.push(["Drop-off", d.dropoff_location || "Same branch"]);
-  if (d.pickup_at) lines.push(["From", flag("pickup_at", when(d.pickup_at))]);
-  if (d.dropoff_at) lines.push(["Until", flag("dropoff_at", when(d.dropoff_at))]);
-  if (d.vehicle_class) lines.push(["Class", d.vehicle_class]);
-  if (d.transmission) lines.push(["Transmission", d.transmission]);
-  if (d.quote && d.quote.offer) lines.push(["Car", d.quote.offer]);
-  if (d.quote && d.quote.total != null) {
-    lines.push(["Price", `about ${Math.round(d.quote.total)} ${d.quote.currency || "EUR"}`]);
-  }
-  if (Array.isArray(d.extras) && d.extras.length) {
-    lines.push(["Extras", d.extras.map((e) => e.replaceAll("_", " ")).join(", ")]);
-  }
-  if (d.trip && typeof d.trip === "object") {
-    const bits = ["purpose", "vibe", "party", "luggage"].map((k) => d.trip[k]).filter(Boolean);
-    const notes = Array.isArray(d.trip.notes) ? d.trip.notes : [];
-    const vibe = bits.concat(notes).join(" · ");
-    if (vibe) lines.push(["Trip", vibe]);
-  }
-  if (d.confirmation_number) lines.push(["Confirmation", d.confirmation_number]);
+  const progress = {
+    collecting: [14, "Start with your destination and dates."],
+    quoted: [48, "A rental quote is available. Review your options."],
+    awaiting_confirmation: [82, "Your booking is ready for your review."],
+    confirmed: [100, "Booking confirmed. Your journey continues in My journey."],
+  }[status] || [10, "Your trip is taking shape."];
+  if (progressFill) progressFill.style.width = `${progress[0]}%`;
+  if (progressNote) progressNote.textContent = progress[1];
 
-  if (!lines.length) {
-    const empty = document.createElement("p");
-    empty.className = "empty";
-    empty.textContent = "Tell me where you're going. I'll fill this in as we talk.";
+  const route = [];
+  if (d.pickup_location) route.push({ label: "Pickup branch", value: d.pickup_location, editPrompt: "Change the pickup location to " });
+  if (d.dropoff_location) route.push({ label: "Return branch", value: d.dropoff_location, editPrompt: "Change the return location to " });
+  else if (d.pickup_location) route.push({ label: "Return branch", value: "Same as pickup", meta: "Default assumption · change if needed", editPrompt: "Change the return location to " });
+  if (d.destination) route.push({ label: "Destination", value: d.destination, editPrompt: "Change my destination to " });
+  if (d.pickup_at) route.push({ label: "Pickup time", value: when(d.pickup_at), meta: slotMeta(d, "pickup_at"), editPrompt: "Change the pickup date and time to " });
+  if (d.dropoff_at) route.push({ label: "Return time", value: when(d.dropoff_at), meta: slotMeta(d, "dropoff_at"), editPrompt: "Change the return date and time to " });
+  fieldSection("Route & timing", route);
+
+  const preferences = d.preferences || {};
+  const selected = d.selected_offer || selectedOffer || {};
+  const vehicle = [];
+  if (preferences.brands?.length) vehicle.push({ label: "Preferred brand", value: preferences.brands.join(", "), editPrompt: "Change my preferred car brand to " });
+  if (selected.title) vehicle.push({ label: "Selected vehicle", value: selected.title.replace(/ or similar/i, "") });
+  if (d.vehicle_class) vehicle.push({ label: "Vehicle class", value: d.vehicle_class, editPrompt: "Change the vehicle class to " });
+  if (d.transmission) vehicle.push({ label: "Transmission", value: d.transmission, editPrompt: "I prefer " });
+  if (Array.isArray(d.extras) && d.extras.length) vehicle.push({ label: "Requested extras", value: d.extras.map((e) => String(e).replaceAll("_", " ")).join(", "), editPrompt: "Change my requested extras to " });
+  fieldSection("Vehicle preferences", vehicle);
+
+  const travellers = d.travellers || {};
+  const people = d.passengers ?? (travellers.adults != null ? Number(travellers.adults) + Number(travellers.children || 0) : null);
+  const party = [];
+  if (people != null) party.push({ label: "Travellers", value: `${people} ${people === 1 ? "person" : "people"}`, editPrompt: "Change the number of travellers to " });
+  if (travellers.adults != null) party.push({ label: "Adults", value: String(travellers.adults), editPrompt: "Change the number of adults to " });
+  if (travellers.children) party.push({ label: "Children", value: String(travellers.children), editPrompt: "Change the number of children to " });
+  if (travellers.pets?.length) party.push({ label: "Travelling with", value: travellers.pets.join(", "), editPrompt: "Update the pets travelling with me: " });
+  if (preferences.budget_total != null) party.push({ label: "Total budget", value: formatMoney(preferences.budget_total), editPrompt: "Set my total rental budget to " });
+  if (preferences.comfort) party.push({ label: "Comfort", value: preferences.comfort, editPrompt: "I prefer a " });
+  if (preferences.ev != null) party.push({ label: "Powertrain", value: preferences.ev ? "Electric preferred" : "No electric preference" });
+  if (d.driver_age != null) party.push({ label: "Driver age", value: String(d.driver_age), editPrompt: "The driver's age is " });
+  fieldSection("Travellers & requirements", party);
+
+  const context = d.trip || {};
+  const softContext = [];
+  for (const [key, caption] of [["purpose", "Trip purpose"], ["vibe", "Travel style"], ["party", "Party context"], ["luggage", "Luggage"]]) {
+    if (context[key]) softContext.push({ label: caption, value: context[key] });
+  }
+  if (Array.isArray(context.notes) && context.notes.length) softContext.push({ label: "Notes", value: context.notes.join(" · ") });
+  fieldSection("Travel context", softContext, "context");
+
+  if (d.quote?.total != null && !bookingSummary) {
+    const quoted = document.createElement("div");
+    quoted.className = "field-row";
+    quoted.innerHTML = "<div class='field-copy'><span class='field-label'>Latest estimate</span><strong class='field-value'></strong><span class='field-meta'>Estimate · not a final total</span></div>";
+    quoted.querySelector(".field-value").textContent = `${formatMoney(d.quote.total, d.quote.currency || "EUR")}`;
+    cardBody.append(quoted);
+  }
+  if (d.confirmation_number) {
+    fieldSection("Reservation", [{ label: "Confirmation number", value: d.confirmation_number }]);
+  }
+
+  if (!cardBody.children.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty-state";
+    empty.innerHTML = "<span class='empty-orbit' aria-hidden='true'>✳</span><p class='empty-title'>A blank page. A better journey.</p><p class='empty'>Share your plans naturally. I’ll organise the details as we go.</p>";
     cardBody.append(empty);
-  } else {
-    lines.forEach(([k, v]) => cardBody.append(row(k, v)));
   }
   renderBookingReview();
 
   const ready = status === "awaiting_confirmation" && !!bookingSummary && !configurationPending;
   confirmBtn.disabled = !ready;
   confirmBtn.textContent = status === "confirmed"
-    ? (d.confirmation_number || "Booked")
+    ? (d.confirmation_number || "Booking confirmed")
     : "Confirm booking";
+  if (confirmNote) {
+    confirmNote.textContent = status === "confirmed"
+      ? "Confirmed by the booking service. Open My journey for check-in and pickup guidance."
+      : status === "awaiting_confirmation"
+        ? "Review the rental total and options above. Your booking is not confirmed yet."
+        : "No booking is created until you review and confirm.";
+  }
 }
-
 function onEvent(ev) {
   const knownSessionId = localStorage.getItem("sixt-session-id");
   if (ev.session_id && ev.session_id !== knownSessionId) {
     localStorage.setItem("sixt-session-id", ev.session_id);
     localStorage.removeItem("sixt-last-eid");
   }
-  // Event ids restart when the server restarts; a new epoch resets our watermark. (Before this, every
-  // event after a server restart had a "lower" id than the stored one and was silently dropped.)
+  // Event ids restart when the server restarts; a new epoch resets our watermark. (Before, every event
+  // after a server restart had a "lower" id than the stored one and was silently dropped.)
   if (ev.epoch && ev.epoch !== localStorage.getItem("sixt-epoch")) {
     localStorage.setItem("sixt-epoch", ev.epoch);
     localStorage.setItem("sixt-last-eid", "0");
@@ -712,7 +1093,7 @@ function onEvent(ev) {
     if (pendingClientTurn && ev.client_turn_id === pendingClientTurn) {
       pendingClientTurn = null;
       adoptTurn(ev.turn_id);
-      if (ev.text && ev.merged_from) showYou(ev.text, false); // our pause-split sentence, merged into one turn
+      if (ev.text && ev.merged_from) showYou(ev.text, false); // a pause-split sentence, merged into one turn
     } else if (!pendingClientTurn) {
       adoptTurn(ev.turn_id); // a system turn (confirmation, notification) or another client's turn
     }
@@ -720,9 +1101,9 @@ function onEvent(ev) {
   }
   if (typeof ev.turn_id === "number" && ev.turn_id !== currentTurn) {
     // Belongs to a turn we superseded or never adopted: no speech, no phase change.
-    if (["speech", "state", "turn_done", "interrupted", "assistant_delta", "tool_call"].includes(ev.type)) return;
+    if (["speech", "state", "turn_done", "interrupted", "assistant_delta", "tool_call", "tool_result"].includes(ev.type)) return;
   }
-  if (ev.replayed && ["speech", "state", "turn_done", "interrupted", "tool_call"].includes(ev.type)) return;
+  if (ev.replayed && ["speech", "state", "turn_done", "interrupted", "tool_call", "tool_result"].includes(ev.type)) return;
   switch (ev.type) {
     case "duplicate_turn":
       if (ev.client_turn_id && ev.client_turn_id === pendingClientTurn) pendingClientTurn = null;
@@ -730,12 +1111,22 @@ function onEvent(ev) {
     case "transcript_ignored":
       pendingClientTurn = null;
       setHint("I didn't catch that. Could you say it again?");
-      setPhase(sessionActive ? "listening" : "asleep");
+      setPhase(micOn && sessionActive ? "listening" : "asleep");
+      break;
+    case "munich_weather":
+      // Real current Munich conditions from the backend weather service (decorative car atmosphere only).
+      if (ev.weather && window.SIXTWeatherUI) window.SIXTWeatherUI.set(ev.weather);
+      break;
+    case "notice":
+      if (ev.message) setHint(ev.message);
       break;
     case "ready":
       if (ev.session_id) localStorage.setItem("sixt-session-id", ev.session_id);
       setConversationLanguage(ev.conversation_language || conversationLanguage, false, false);
-      draft = ev.draft || {};
+      // `ready` includes both the compact legacy draft and the full TripState.
+      // Prefer TripState so restored sessions immediately show preferences and selections.
+      draft = ev.trip || ev.draft || {};
+      selectedOffer = draft.selected_offer || null;
       renderDraft(draft);
       break;
     case "draft":
@@ -745,7 +1136,7 @@ function onEvent(ev) {
     case "trip":
       if (ev.trip) {
         draft = ev.trip;
-        selectedOffer = ev.trip.selected_offer || selectedOffer;
+        selectedOffer = ev.trip.selected_offer || null;
         renderDraft(draft);
       }
       break;
@@ -768,32 +1159,41 @@ function onEvent(ev) {
       break;
     case "speech":
       // The sentence carries its own language for TTS; it never changes the session language
-      // (that is what the explicit "language" event is for).
+      // (the explicit "language" event does that).
       enqueueSpeech(ev);
       break;
     case "tool_call":
       if (TOOL_HINT[ev.name]) setHint(TOOL_HINT[ev.name]);
+      setActivity(TOOL_ACTIVITY[ev.name] || "Working on your request");
+      break;
+    case "tool_result":
+      if (ev.result?.error) setActivity(`Couldn’t complete ${ev.name.replaceAll("_", " ")}: ${ev.result.error}`);
+      else if (TOOL_ACTIVITY[ev.name]) setActivity(`${TOOL_ACTIVITY[ev.name]} · done`);
       break;
     case "state":
       if (ev.state === "thinking") setPhase("thinking");
-      if (ev.state === "listening" && !playing && speechBuf.size === 0) setPhase(sessionActive ? "listening" : "asleep");
+      if (ev.state === "listening" && !playing && speechBuf.size === 0) setPhase(micOn && sessionActive ? "listening" : "asleep");
       break;
     case "turn_done":
+      setActivity("");
       awaitingListen = true;
       pump();
       break;
     case "interrupted":
-      setPhase("listening");
+      setPhase(micOn ? "listening" : "asleep");
       break;
     case "confirmed":
       configurationPending = false;
       draft = { ...draft, status: "confirmed", confirmation_number: ev.confirmation_number };
       renderDraft(draft);
+      setActivity(ev.simulated ? "Demo reservation confirmed" : "Reservation confirmed by the booking service");
       setHint("You're booked.");
       break;
     case "error":
       configurationPending = false;
       renderDraft(draft);
+      setPhase("error");
+      setActivity("Request failed · check the message below");
       setHint(ev.message || "Something went wrong.");
       break;
     default:
@@ -801,16 +1201,20 @@ function onEvent(ev) {
   }
 }
 
-orb.addEventListener("click", () => {
-  ensureMic();
-  if (phase === "speaking" || phase === "thinking") {
-    beginBarge();
+orb.addEventListener("click", async () => {
+  if (micOn) {
+    await stopMic();
+    armedByTap = false;
+    if (phase !== "speaking" && phase !== "thinking") setPhase("asleep");
+    setHint("Microphone off.");
     return;
   }
+  await ensureMic();
+  if (!micOn) return; // Never show a live listening state without an active microphone.
   sessionActive = true;
   armedByTap = true;
   setPhase("listening");
-  setHint("I'm listening.");
+  setHint("I'm listening. Tap the orange circle again to switch the microphone off.");
 });
 
 form.addEventListener("submit", (event) => {
@@ -836,7 +1240,7 @@ resetBtn.addEventListener("click", () => {
   armedByTap = false;
   captionParts = [];
   captionEl.textContent = "";
-  youEl.textContent = "";
+  showYou("", false);
   setHint("");
   setPhase("asleep");
   draft = {};

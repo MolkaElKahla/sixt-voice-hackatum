@@ -33,6 +33,19 @@ def condition(code: Optional[int]) -> str:
     return "unknown"
 
 
+async def live_current(client, lat: float, lon: float) -> dict:
+    """Current conditions at one point (same Open-Meteo forecast API, `current=` block)."""
+    r = await client.get(FORECAST_URL, params={"latitude": f"{lat:.4f}", "longitude": f"{lon:.4f}",
+                                               "current": "temperature_2m,weather_code,is_day",
+                                               "timezone": "auto"})
+    r.raise_for_status()
+    cur = (r.json() or {}).get("current") or {}
+    if cur.get("weather_code") is None:
+        raise ValueError("no current weather in the response")
+    return {"weather_code": int(cur["weather_code"]), "temperature_c": cur.get("temperature_2m"),
+            "is_day": bool(cur.get("is_day")), "observed_at": cur.get("time"), "source": "open-meteo"}
+
+
 def _day(d: str, code, tmax, tmin, precip, snow, wind) -> dict:
     return {"date": d, "condition": condition(code), "code": code, "temp_max_c": tmax, "temp_min_c": tmin,
             "precip_mm": precip, "snow_cm": snow, "wind_kmh": wind}

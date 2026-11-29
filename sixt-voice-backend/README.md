@@ -36,7 +36,7 @@ WEATHER_OVERRIDE=                    # set "sunny" on demo day to show the conve
 - **Live contract test** (it never confirms): `RUN_LIVE=1 pytest -m live`. In PowerShell: `$env:RUN_LIVE="1"; .\.venv\Scripts\python.exe -m pytest -m live`.
 
 ## Voice: choosing and testing models
-The gateway has no speech models, so audio is device TTS/STT (iOS `AVSpeechSynthesizer` and `SFSpeechRecognizer`, or the browser in the web demo). The gateway model decides **what** is said and **how fast**.
+The gateway currently has no usable speech-recognition model. iOS uses device TTS/STT (`AVSpeechSynthesizer` and `SFSpeechRecognizer`); the browser demo uses multilingual Whisper locally through Transformers.js, with WebGPU acceleration when available and a WASM CPU fallback. On first use, the browser downloads the Whisper base model (about 150 MB for WebGPU, less for the quantized CPU variant) and caches it. Microphone audio stays in the browser; only the resulting transcript is sent to the backend.
 
 - **Two-model voice (`OPENER_MODEL=gpt-4o-mini`):** a fast model speaks one contextual acknowledgment about 0.5 s after the customer stops talking, while the main model plans and calls tools. The opener is filtered: anything with digits, prices, questions or booking claims is dropped.
 - **Speech normalization:** spoken text is normalized for TTS ("82.81 EUR" → "82 euros 81", "689 km" → "689 kilometres", reservation numbers read digit by digit). Captions keep the raw text.

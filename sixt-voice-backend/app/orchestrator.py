@@ -45,6 +45,7 @@ from collections import deque
 from typing import Any, Awaitable, Callable, Optional
 
 from .config import Config
+from .context_budget import estimate_tokens, fit_context
 from . import grounding
 from .context import ContextService
 from .journey import TRIGGERS
@@ -218,7 +219,6 @@ def localize_notification(notification: dict, language: str) -> dict:
     return {**notification, "title": title, "body": text, "speak": text}
 
 
-MAX_HISTORY = 48
 TRIP_EVENT_EXCLUDE = {"booking_options"}
 STALE_AFTER_CHANGE = {"search_vehicles", "get_trip_context", "get_recommendations", "select_vehicle",
                       "configure_booking"}
@@ -228,7 +228,7 @@ DEDUPE_IN_TURN = {"update_trip", "select_vehicle", "configure_booking"}
 NEWS_AFTER_QUESTION = {"search_vehicles", "select_vehicle", "configure_booking", "get_journey_info"}
 # The model narrating its own actions is noise in a voice conversation.
 NARRATION = re.compile(
-    r"^\W*(?:\w+\W+){0,3}?(?:i'?ll|i will|i'm going to|i am going to|i'm|i am|let me|ich werde|ich|je vais|je)\s+"
+    r"^\W*(?:\w+\W+){0,3}?(?:i['’]?ll|i will|i['’]m going to|i am going to|i['’]m|i am|let me|ich werde|ich|je vais|je)\s+"
     r"(?:now\s+|jetzt\s+|maintenant\s+)?(?:set|save|lock|note|record|update|fetch|pull|look(?:ing)? up|check(?:ing)?|"
     r"search(?:ing)?|grab|start(?:ing)?|keep going|put|add(?:ing)? (?:that|this|it) to|speichere|notiere|trage|suche|prufe|"
     r"prüfe|schaue|note|enregistre|cherche|vérifie|verifie)\b(?!.*\d)",
@@ -299,6 +299,8 @@ class VoiceSession:
         # the running/last user turn: lets a continuation ("...for two people") merge into an unanswered turn
         self._cur: dict[str, Any] = {}
         self._turn_tool_cache: dict[str, tuple] = {}
+        self._schema_tokens = 0  # tokens taken by the tool schemas sent with every call
+        self.last_context_stats: dict = {}
         self._tool_epochs: dict[str, int] = {}  # tool_call_id -> tools.state_epoch when the result was produced
         self.last_active = time.time()
 
@@ -421,6 +423,7 @@ class VoiceSession:
                 await self._send(
                     {"type": "booking_summary", "summary": self.trip.summary, "requires_approval": True}
                 )
+            asyncio.create_task(self._push_munich_weather())
             if msg.get("initial_text"):
                 await self.start_turn(msg["initial_text"])
         elif t == "partial":
@@ -559,6 +562,15 @@ class VoiceSession:
                 )
                 await self._send({"type": "state", "state": "listening", "turn_id": self._turn_id})
 
+    async def _push_munich_weather(self) -> None:
+        """Current Munich weather for the UI's vehicle atmosphere (decorative, never route guidance)."""
+        try:
+            w = await self.context.current_weather("Munich")
+            if w:
+                await self._send({"type": "munich_weather", "weather": w})
+        except Exception:  # noqa: BLE001
+            log.debug("munich weather push failed", exc_info=True)
+
     async def configure_booking(self, choices: dict) -> dict:
         """Apply explicit UI selections and publish a fresh, editable SIXT summary."""
         self.tools.ui_call = True  # explicit selection in the app: the customer chose it themselves
@@ -572,6 +584,9 @@ class VoiceSession:
         await self._send(self.trip_event())
         if isinstance(result, dict) and "error" in result:
             await self._send({"type": "error", "message": result["error"]})
+        elif isinstance(result, dict) and result.get("warnings"):
+            # part of the selection was not applied by SIXT: say so instead of silently dropping it
+            await self._send({"type": "notice", "message": "Not applied: " + "; ".join(result["warnings"])})
         self._persist()
         return result
 
@@ -712,7 +727,7 @@ class VoiceSession:
 
     # ------------------------------------------------------------------ the turn
     def _messages(self, system_prompt: str) -> list[dict]:
-        hist = list(self.history[-MAX_HISTORY:])
+        hist = list(self.history)
         while hist and hist[0].get("role") == "tool":
             hist.pop(0)
         if hist and hist[0].get("role") == "assistant" and hist[0].get("tool_calls"):
@@ -722,12 +737,27 @@ class VoiceSession:
         epoch = self.tools.state_epoch
         out = []
         for m in hist:
-            if m.get("role") == "tool" and m.get("name") in STALE_AFTER_CHANGE \
-                    and self._tool_epochs.get(m.get("tool_call_id"), epoch) < epoch:
+            if m.get("role") == "tool" and m.get("name") in STALE_AFTER_CHANGE                     and self._tool_epochs.get(m.get("tool_call_id"), epoch) < epoch:
                 m = {**m, "content": json.dumps({"superseded": "the customer changed the trip after this; "
                                                                "these results are void, do not use or quote them"})}
             out.append(m)
-        return [{"role": "system", "content": system_prompt}] + out
+        # Enforce a token budget (not a message count): recent exchanges verbatim, older ones summarised,
+        # booking facts pinned. self.history itself is never modified.
+        msgs, stats = fit_context(
+            system_prompt,
+            out,
+            budget=self.cfg.context_token_budget,
+            reserve_output=self.cfg.context_reserve_output,
+            keep_exchanges=self.cfg.context_keep_exchanges,
+            extra_tokens=self._schema_tokens,
+        )
+        self.last_context_stats = stats
+        if stats["compacted"]:
+            log.info("context compacted: %s -> %s tokens (limit %s, %s exchanges)",
+                     stats["raw_tokens"], stats["tokens"], stats["limit"], stats["exchanges_total"])
+        if stats["over_budget"]:
+            log.warning("context still over budget after compaction: %s > %s", stats["tokens"], stats["limit"])
+        return msgs
 
     async def _run_turn(self, turn_id: int, user_text: str) -> None:
         t0 = time.perf_counter()
@@ -912,6 +942,7 @@ class VoiceSession:
         ack_task = asyncio.create_task(acknowledge()) if self.cfg.ack_after_ms > 0 else None
         try:
             tool_schemas = await self.tools.llm_schemas()
+            self._schema_tokens = estimate_tokens(json.dumps(tool_schemas, ensure_ascii=False, default=str))
             for _step in range(self.cfg.max_tool_steps):
                 metrics["steps"] = _step + 1
                 metrics["llm_steps"] += 1
@@ -953,7 +984,9 @@ class VoiceSession:
 
                     gap_task = asyncio.create_task(bridge_gap())
                 try:
-                    async for ev in self.llm.stream(self._messages(system_prompt), tool_schemas, **kw):
+                    ctx_messages = self._messages(system_prompt)
+                    metrics["context_tokens"] = self.last_context_stats.get("tokens")
+                    async for ev in self.llm.stream(ctx_messages, tool_schemas, **kw):
                         if ev.kind == "text":
                             if gap_task and not gap_task.done():
                                 gap_task.cancel()

@@ -5,6 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <meta name="theme-color" content="#0a0a0b" />
 <title>SIXT · My trip</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
 <link rel="stylesheet" href="/static/style.css" />
 <style>
 body{padding-bottom:96px}
@@ -95,6 +98,104 @@ h1{font-size:30px;letter-spacing:-.02em;margin:6px 0 4px}
 .terms{height:150px;overflow:auto;background:rgba(255,255,255,.04);border-radius:14px;padding:14px;color:#cfcac2;font-size:13px;line-height:1.5}
 canvas#sig{width:100%;height:110px;background:rgba(255,255,255,.05);border:1px dashed #fff3;border-radius:14px;margin-top:12px;touch-action:none}
 </style>
+<style>
+/* Premium trip screen overrides (loaded after the legacy component styles). */
+body:has(.wrap) { padding-bottom:112px; background:#09090b; }
+body:has(.wrap) .topbar { max-width:1440px; padding:24px 48px 0; }
+body:has(.wrap) .wrap { width:min(1440px,100%); max-width:none; margin:0 auto; padding:48px 48px 120px; }
+.wrap h1 { font-family:Manrope,sans-serif; font-size:clamp(38px,5vw,58px); line-height:1; letter-spacing:-.07em; font-weight:600; margin:0 0 10px; }
+.wrap .lead { max-width:60ch; color:#9b979f; font-size:13px; line-height:1.6; margin:0 0 24px; }
+#v-trip.view.on { display:grid; grid-template-columns:minmax(0,1.05fr) minmax(0,.95fr); gap:14px; animation:rise .35s ease both; }
+#v-trip > h1,#v-trip > .lead,#v-trip > #tripNotice { grid-column:1/-1; }
+#v-trip > .card { margin:0; padding:22px; border-radius:22px; }
+#v-trip > .card:nth-of-type(1) { grid-column:1/-1; padding:27px; background:radial-gradient(500px 180px at 75% 0%,rgba(255,95,0,.09),transparent 75%),linear-gradient(145deg,rgba(255,255,255,.06),rgba(255,255,255,.015)); }
+#v-trip > .card:nth-of-type(2) { grid-column:1/2; }
+#v-trip > .card:nth-of-type(3) { grid-column:2/3; }
+#v-trip > .card:nth-of-type(4),#v-trip > .card:nth-of-type(5) { grid-column:span 1; }
+#v-trip .hero { gap:22px; }
+#v-trip .hero .car-img { width:230px; height:128px; flex:none; border-radius:16px; }
+#v-trip .hero h2 { font-family:Manrope,sans-serif; font-size:27px; font-weight:600; letter-spacing:-.06em; }
+#v-trip .hero p { font-size:11px; margin-top:5px; }
+#v-trip #conf { color:var(--orange-hi); letter-spacing:.04em; }
+#v-trip .pill { display:inline-flex; align-items:center; margin:14px 8px 0 0; font-size:8px; }
+#v-trip .stepper { max-width:650px; margin:26px 6px 4px; }
+#v-trip .st { font-size:10px; }
+#v-trip .st i { width:29px; height:29px; font-size:11px; }
+#v-trip .stepper:before,#v-trip .stepper .fill { top:13px; }
+#v-trip .card h3 { font-size:9px; letter-spacing:.15em; }
+#v-trip .li { gap:12px; padding:13px 0; border-color:rgba(255,255,255,.06); }
+#v-trip .ico { width:36px; height:36px; border-radius:11px; background:rgba(255,255,255,.035); font-size:16px; }
+#v-trip .li b { font-size:12px; font-weight:650; }
+#v-trip .li small { font-size:10px; line-height:1.4; display:block; margin-top:3px; }
+#v-trip .end { font-size:10px; }
+#v-trip .ring { width:29px; height:29px; }
+#v-trip .ring:after { width:21px; height:21px; background:#17171b; }
+#v-trip .fine { text-align:left; line-height:1.55; font-size:10px; }
+#tripNotice { padding:3px 2px; }
+#serverChecklist .li { align-items:flex-start; }
+#serverChecklist .li .end { color:#ffb38b; border:1px solid rgba(255,95,0,.25); background:rgba(255,95,0,.08); padding:4px 7px; border-radius:999px; font-size:8px; }
+#v-check,#v-find,#v-key,#v-hand { max-width:920px; margin:0 auto; }
+#v-check .card,#v-find .card,#v-key .card,#v-hand .card { padding:22px; border-radius:22px; }
+#v-check .lead,#v-find .lead,#v-key .lead,#v-hand .lead { max-width:64ch; }
+body:has(.wrap) .btn { border-radius:13px; padding:15px; font-size:12px; background:var(--orange); box-shadow:0 12px 28px rgba(255,95,0,.22); transition:transform .2s,filter .2s; }
+body:has(.wrap) .btn:hover:not(:disabled) { transform:translateY(-1px); filter:brightness(1.08); }
+body:has(.wrap) .btn.ghost { border-color:rgba(255,255,255,.1); background:rgba(255,255,255,.035); }
+body:has(.wrap) .btn:disabled { opacity:.4; }
+#ciList .li { cursor:pointer; }
+#ciList .li b { font-size:13px; }
+#ciList .li small { font-size:10px; }
+#v-find .pbadge { width:42px; height:42px; border-radius:11px; font-family:Manrope,sans-serif; }
+#v-find .kv3 { border-color:rgba(255,255,255,.07); }
+#v-find .kv3 small { font-size:9px; text-transform:uppercase; letter-spacing:.1em; }
+#v-find .kv3 b { font-family:Manrope,sans-serif; font-size:25px; }
+#v-find .map { gap:7px; padding:13px; border:1px solid rgba(255,255,255,.06); border-radius:15px; background:rgba(0,0,0,.13); }
+#v-find .sp { border-radius:6px; font-size:9px; }
+#v-find .sp.me { box-shadow:0 0 22px rgba(255,95,0,.22); }
+#v-key .tiles { gap:12px; }
+#v-key .tile { border-radius:16px; padding:22px 14px; font-size:11px; }
+#v-key .tile.main { background:linear-gradient(145deg,rgba(255,95,0,.18),rgba(255,95,0,.05)); box-shadow:none; }
+body:has(.wrap) .bnav { width:min(92vw,520px); padding:6px; border-radius:18px; background:rgba(17,17,20,.88); border-color:rgba(255,255,255,.12); box-shadow:0 18px 55px rgba(0,0,0,.55); }
+body:has(.wrap) .bnav button { border-radius:12px; font-size:9px; padding:8px 0; }
+body:has(.wrap) .bnav button i { font-size:17px; }
+body:has(.wrap) .bnav button.on { background:rgba(255,95,0,.16); color:#ffb38b; box-shadow:inset 0 0 0 1px rgba(255,95,0,.24); }
+body:has(.wrap) .toast { background:#ff5f00; font-size:11px; box-shadow:0 12px 35px rgba(255,95,0,.26); }
+body:has(.wrap) .sheet { max-width:560px; background:#141417; border-color:rgba(255,255,255,.1); }
+body:has(.wrap) .terms { background:rgba(255,255,255,.035); font-size:11px; }
+body:has(.wrap) canvas#sig { background:rgba(255,255,255,.035); }
+body:has(.wrap) .ov .shade { background:linear-gradient(#050506d9,transparent 24%,transparent 60%,#050506e8); }
+body:has(.wrap) .sign { font-size:14px; border-radius:14px; padding:10px 15px; }
+body:has(.wrap) .sign span { font-size:9px; letter-spacing:.1em; }
+body:has(.wrap) .say { font-family:Manrope,sans-serif; font-size:20px; letter-spacing:-.035em; }
+body:has(.wrap) .pillb { border-radius:13px; font-size:10px; }
+body:has(.wrap) .pillb b { font-family:Manrope,sans-serif; font-size:24px; }
+body:has(.wrap) .round { background:rgba(16,16,19,.65); border-color:rgba(255,255,255,.22); }
+@media (max-width:900px) {
+  body:has(.wrap) .topbar { padding:18px 22px 0; }
+  body:has(.wrap) .wrap { padding:34px 22px 120px; }
+  #v-trip.view.on { grid-template-columns:1fr; }
+  #v-trip > .card:nth-of-type(n) { grid-column:1/-1; }
+  #v-trip > .card:nth-of-type(1) { padding:22px; }
+}
+@media (max-width:600px) {
+  body:has(.wrap) .topbar { padding:18px 17px 0; }
+  body:has(.wrap) .wrap { padding:28px 15px 116px; }
+  .wrap h1 { font-size:39px; }
+  .wrap .lead { font-size:11px; margin-bottom:18px; }
+  #v-trip > .card { padding:17px; }
+  #v-trip > .card:nth-of-type(1) { padding:18px; }
+  #v-trip .hero { gap:13px; align-items:center; }
+  #v-trip .hero .car-img { width:120px; height:82px; }
+  #v-trip .hero h2 { font-size:19px; }
+  #v-trip .stepper { margin:20px 0 0; }
+  #v-trip .st { width:58px; font-size:8px; }
+  #v-trip .st i { width:26px; height:26px; }
+  #v-trip .stepper:before,#v-trip .stepper .fill { top:12px; }
+  #v-check .card,#v-find .card,#v-key .card,#v-hand .card { padding:17px; }
+  #v-find .kv3 b { font-size:21px; }
+  #v-find .map { gap:4px; padding:9px; }
+  body:has(.wrap) .bnav { bottom:calc(10px + env(safe-area-inset-bottom)); }
+}
+</style>
 </head>
 <body>
 <div class="aurora"></div>
@@ -107,7 +208,7 @@ canvas#sig{width:100%;height:110px;background:rgba(255,255,255,.05);border:1px d
 <div class="wrap">
 <!-- 1 TRIP -->
 <section class="view on" id="v-trip">
-  <h1>Your trip</h1><p class="lead" id="sub">Everything for your rental, in one place.</p>
+  <p class="overline">YOUR JOURNEY, ONE PLACE</p><h1>Your trip</h1><p class="lead" id="sub">Everything for your rental, in one place.</p>
   <div class="card glass">
     <div class="hero"><div class="car-img" id="heroCar"></div><div><h2 id="carName">No booking yet</h2><p id="carMeta"></p><p id="conf"></p></div></div>
     <div style="margin-top:12px"><span class="pill status" id="pillStatus">No active booking</span><span class="pill" id="dataStatus">Connecting to your trip…</span></div>

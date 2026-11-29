@@ -473,7 +473,11 @@ class ToolRuntime:
         ctx = await self._context_now()
         if ctx is None:
             return {"error": "need at least a pickup place or destination first"}
-        self._ui({"type": "context", "context": ctx})
+        try:
+            munich = await self.context.current_weather("Munich")
+        except Exception:  # noqa: BLE001  decorative only; never blocks the trip context
+            munich = None
+        self._ui({"type": "context", "context": {**ctx, **({"munich_weather": munich} if munich else {})}})
         return _compact_context(ctx)
 
     async def _t_get_recommendations(self, **_):
