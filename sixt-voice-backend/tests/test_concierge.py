@@ -143,6 +143,14 @@ def test_recent_speech_flows_into_the_next_prompt():
     run(go())
 
 
+def test_persona_encourages_specific_trip_curiosity_without_interrogating():
+    p = build_system_prompt(TripState(), DEFAULT_PROFILE, {}, "Europe/Berlin")
+    assert "Be curious about the trip, not just the booking fields" in p
+    assert "Ask only when the answer could meaningfully improve" in p
+    assert "Do not ask a question just to keep the conversation going" in p
+    assert "Do not ask more than one question in a single reply" in p
+
+
 def test_persona_forbids_stock_openers_recaps_pushiness_and_invented_facts():
     p = build_system_prompt(TripState(), DEFAULT_PROFILE, {}, "Europe/Berlin")
     for must in ("Do NOT use stock acknowledgments", "Never recap their sentence", "No pressure, no urgency, no scarcity",
@@ -181,7 +189,7 @@ def test_at_most_one_filler_per_turn_unless_there_is_a_long_silence():
     async def go():
         s, ev = make_session(llm=ScriptedLLM(latency=2.0), latency=0.0, ack_after_ms=300)
         await say(s, ev, DEMO_1)
-        assert len([e for e in ev if e["type"] == "speech" and e["kind"] == "filler"]) <= 1
+        assert len([e for e in ev if e["type"] == "speech" and e["kind"] == "filler"]) == 0
     run(go())
 
 
@@ -190,6 +198,7 @@ def test_live_voice_has_a_persona_and_no_scripted_filler():
     t = live_instructions("en")
     assert "personal SIXT mobility concierge" in t and "never scripted" in t
     assert "Say nothing at all before calling ask_sixt" in t
+    assert "Preserve any useful conversational reaction and follow-up question already present" in t
     assert "Never confirm, pay or cancel" in t and "Never invent facts" in t
     assert NOTHING_TO_ADD in t
     assert "Okay." not in t

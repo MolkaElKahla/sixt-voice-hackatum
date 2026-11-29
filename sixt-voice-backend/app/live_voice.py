@@ -66,9 +66,11 @@ def live_instructions(language: str) -> str:
         f"a flight, the route, documents or the pickup, call {TOOL_NAME} with the customer's words (keep every detail: "
         "places, dates, numbers, names). Never invent facts.\n"
         f"Say nothing at all before calling {TOOL_NAME}: no 'let me check', no 'one moment', no acknowledgment. "
-        f"When {TOOL_NAME} returns text, speak that text in your own natural voice, in the language it is written in. "
+        f"When {TOOL_NAME} returns text, treat it as your complete answer and deliver its meaning faithfully in a natural voice, "
+        "in the language it is written in. Preserve any useful conversational reaction and follow-up question already present. "
+        "Do not preface it, paraphrase it into a second answer, expand it with another question, or repeat its final sentence. "
         "Keep every fact, number and price exactly as written. Add no facts, no introduction ('the system says'), no "
-        f"stock phrases such as 'Absolutely', 'Perfect', 'Great' or 'Of course', and do not repeat it afterwards. If it "
+        f"stock phrases such as 'Absolutely', 'Perfect', 'Great' or 'Of course'. If it "
         f"says {NOTHING_TO_ADD}, stay silent.\n"
         "Only for a plain greeting or thanks you may answer yourself, in one short, fresh sentence (never a scripted "
         "'How can I help you today?'). If the customer interrupts, stop at once and listen. Never confirm, pay or "
@@ -88,7 +90,8 @@ def session_body(sdp: str, language: str) -> dict:
                 "responses": {
                     "model": s["delegate_model"],
                     "instructions": (
-                        f"Always call {TOOL_NAME} with the customer's request. Do not answer from your own knowledge."
+                        f"Always call {TOOL_NAME} with the customer's request, preserving all details and the language used. "
+                        "Do not answer from your own knowledge. Return the delegated response without adding a second answer."
                     ),
                     "tools": [{
                         "type": "function",

@@ -37,7 +37,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import random
 import re
 import time
 import uuid
@@ -73,31 +72,12 @@ from .tools import PARALLEL_SAFE, SLOW_TOOLS, TOOL_PHASE, ToolRuntime
 log = logging.getLogger("session")
 Send = Callable[[dict], Awaitable[None]]
 
-FILLERS = {
-    "search_vehicles": ["Let me check what's available.", "One moment, checking the fleet."],
-    "get_trip_context": ["Let me look at the route and the weather."],
-    "select_vehicle": ["One second, getting that ready."],
-    "configure_booking": ["Putting the final numbers together."],
-}
-PROGRESS = ["Just comparing the options.", "Nearly there.", "One more second."]
-ACKS = ["One moment.", "Give me a second.", "Just a second."]
 FALLBACK_SPEECH = "Sorry, I lost the connection for a second. Could you say that again?"
 LOCALIZED_FALLBACK = {
     "en": FALLBACK_SPEECH,
     "de": "Entschuldigung, die Verbindung wurde kurz unterbrochen. Könnten Sie das bitte wiederholen?",
     "fr": "Désolé, la connexion a été interrompue brièvement. Pourriez-vous répéter?",
 }
-LOCALIZED_PROGRESS = {
-    "en": ["Just comparing the options.", "Nearly there.", "One more second."],
-    "de": ["Ich vergleiche noch die Optionen.", "Fast geschafft.", "Noch einen Moment."],
-    "fr": ["Je compare encore les options.", "Presque terminé.", "Encore un instant."],
-}
-LOCALIZED_ACKS = {
-    "en": ["One moment.", "Give me a second.", "Just a second."],
-    "de": ["Einen Moment.", "Gleich da.", "Nur einen Augenblick."],
-    "fr": ["Un instant.", "Une seconde.", "Je regarde ça."],
-}
-
 
 def _words(text: str) -> set[str]:
     return set(re.findall(r"\w+", (text or "").lower()))
@@ -800,12 +780,10 @@ class VoiceSession:
 
         last_spoken = 0.0
         real_spoken = False
-        progress_said = False
-        answered = 0  # real sentences spoken (opener and fillers do not count)
+        answered = 0  # substantive sentences actually spoken
         opener_said: dict[str, Any] = {"text": None, "recorded": False}
 
         suppressed: list[str] = []  # questions about slots we already know (never spoken)
-        fillers = 0
         asked = [False]       # a question has been spoken this turn: ask at most ONE per turn
         mute_step = [False]   # this step follows only bookkeeping tools after a question: nothing new to say
         claim_fixed = [False]  # the honest correction after an unbacked vehicle claim was spoken (once per turn)
@@ -819,11 +797,7 @@ class VoiceSession:
             await emit({"type": "guard", "guard": guard, "detail": f"dropped: {text}"})
 
         async def speak(text: str, kind: str = "sentence", **extra) -> None:
-            nonlocal seq, last_spoken, real_spoken, answered, fillers
-            if kind == "filler":
-                if fillers >= 2 or (fillers >= 1 and time.perf_counter() - last_spoken < 6.0):
-                    return  # one short bridge per turn; a second only after a really long silence
-                fillers += 1
+            nonlocal seq, last_spoken, real_spoken, answered
             if kind == "sentence":
                 if is_repeat(text, self._said_recent):
                     return  # we already said this; a person wouldn't say it twice
@@ -952,17 +926,8 @@ class VoiceSession:
             except Exception as e:  # noqa: BLE001  the opener is best-effort
                 log.info("opener failed: %s", e)
 
-        async def acknowledge() -> None:
-            # Immediate conversational acknowledgment: never leave the customer in silence while
-            # the model plans. Neutral wording, so it fits any answer that follows.
-            delay = self.cfg.ack_after_ms / 1000 + (0.8 if use_opener else 0)
-            await asyncio.sleep(delay)
-            if metrics["first_speech_ms"] is None:
-                acks = LOCALIZED_ACKS.get(language, LOCALIZED_ACKS["en"])
-                await speak(random.choice(acks), kind="filler")
 
         opener_task = asyncio.create_task(opener()) if use_opener else None
-        ack_task = asyncio.create_task(acknowledge()) if self.cfg.ack_after_ms > 0 else None
         try:
             tool_schemas = await self.tools.llm_schemas()
             self._schema_tokens = estimate_tokens(json.dumps(tool_schemas, ensure_ascii=False, default=str))
@@ -994,38 +959,21 @@ class VoiceSession:
                 step_text, tool_calls = "", []
 
                 kw = {"model": self.model} if self.model else {}
-                gap_task: asyncio.Task | None = None
-                if _step > 0 and not progress_said and prev_tools & SLOW_TOOLS:
-                    async def bridge_gap() -> None:
-                        nonlocal progress_said
-                        # the model is composing from tool results; never leave >3.5 s of silence
-                        while time.perf_counter() - last_spoken < 3.5:
-                            await asyncio.sleep(0.2)
-                        if not progress_said:
-                            progress_said = True
-                            progs = LOCALIZED_PROGRESS.get(language, LOCALIZED_PROGRESS["en"])
-                            await speak(random.choice(progs), kind="filler")
-
-                    gap_task = asyncio.create_task(bridge_gap())
-                try:
-                    ctx_messages = self._messages(system_prompt)
-                    metrics["context_tokens"] = self.last_context_stats.get("tokens")
-                    async for ev in self.llm.stream(ctx_messages, tool_schemas, **kw):
-                        if ev.kind == "text":
-                            if gap_task and not gap_task.done():
-                                gap_task.cancel()
-                                gap_task = None
-                            if metrics["first_token_ms"] is None:
-                                metrics["first_token_ms"] = ms()
-                            step_text += ev.text
-                            await emit({"type": "assistant_delta", "text": ev.text})
-                            for chunk in chunker.feed(ev.text):
-                                await speak(chunk)
-                        elif ev.kind == "tool_calls":
-                            tool_calls = ev.tool_calls
-                finally:
-                    if gap_task and not gap_task.done():
-                        gap_task.cancel()
+                # Keep the customer-facing voice to one coherent answer. The UI shows the thinking
+                # state while tools run; generic spoken "nearly there" fillers made the assistant
+                # sound repetitive and sometimes overlapped the actual answer.
+                ctx_messages = self._messages(system_prompt)
+                metrics["context_tokens"] = self.last_context_stats.get("tokens")
+                async for ev in self.llm.stream(ctx_messages, tool_schemas, **kw):
+                    if ev.kind == "text":
+                        if metrics["first_token_ms"] is None:
+                            metrics["first_token_ms"] = ms()
+                        step_text += ev.text
+                        await emit({"type": "assistant_delta", "text": ev.text})
+                        for chunk in chunker.feed(ev.text):
+                            await speak(chunk)
+                    elif ev.kind == "tool_calls":
+                        tool_calls = ev.tool_calls
                 tail = chunker.flush()
                 if tail:
                     await speak(tail)
@@ -1036,33 +984,6 @@ class VoiceSession:
                     if content:
                         self.history.append({"role": "assistant", "content": content})
                     break
-
-                # natural filler so there is never dead air during a slow tool
-                quiet_for = time.perf_counter() - last_spoken
-                if not step_text.strip() and (metrics["first_speech_ms"] is None or quiet_for > 2.5):
-                    slow = [c["name"] for c in tool_calls if c.get("name") in SLOW_TOOLS and c.get("name") in FILLERS]
-                    if slow:
-                        filler_by_language = {
-                            "en": FILLERS,
-                            "de": {
-                                "search_vehicles": ["Ich prüfe, was verfügbar ist.", "Einen Moment, ich sehe in den Fuhrpark."],
-                                "get_trip_context": ["Ich prüfe Strecke und Wetter."],
-                                "get_recommendations": ["Ich sehe, was die Fahrt einfacher macht."],
-                                "select_vehicle": ["Ich halte Ihnen dieses Fahrzeug vor."],
-                                "configure_booking": ["Ich stelle die letzten Details zusammen."],
-                            },
-                            "fr": {
-                                "search_vehicles": ["Je vérifie les véhicules disponibles.", "Un instant, je consulte la flotte."],
-                                "get_trip_context": ["Je vérifie l'itinéraire et la météo."],
-                                "get_recommendations": ["Je cherche ce qui facilitera votre trajet."],
-                                "select_vehicle": ["Je prépare ce véhicule pour vous."],
-                                "configure_booking": ["Je rassemble les derniers détails."],
-                            },
-                        }
-                        lang_fillers = filler_by_language.get(language, FILLERS)
-                        choices = lang_fillers.get(slow[0]) or FILLERS.get(slow[0])
-                        if choices:
-                            await speak(random.choice(choices), kind="filler")
 
                 normalized_calls = []
                 seen_calls: set = set()
@@ -1171,7 +1092,7 @@ class VoiceSession:
             await emit({"type": "turn_done", "metrics": {**metrics, "total_ms": ms(), "failed": True}})
             await emit({"type": "state", "state": "listening"})
         finally:
-            for t in (ack_task, opener_task):
+            for t in (opener_task,):
                 if t and not t.done():
                     t.cancel()
             if self._task is asyncio.current_task():

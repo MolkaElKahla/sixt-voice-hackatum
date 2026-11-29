@@ -1,8 +1,8 @@
-# SIXT Journey OS: voice-first mobility concierge (backend)
+# Hey SIXT: voice-first mobility concierge
 
 The agent takes responsibility for the whole rental journey. It understands the trip, checks real SIXT inventory and prices, real weather and routes, recommends only what helps, prepares the booking, waits for explicit approval, then stays with the customer through pickup and return.
 
-The iOS app does speech-to-text and text-to-speech and talks to this service.
+Hey SIXT is a voice-first personal mobility concierge. The browser demo and optional iOS client talk to this service.
 - **For the iOS developer:** [docs/API.md](docs/API.md) · [docs/IOS_INTEGRATION.md](docs/IOS_INTEGRATION.md) · [docs/schemas/](docs/schemas/)
 - **Architecture:** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 
@@ -21,7 +21,7 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }   # defaults = fully 
 ```
 macOS/Linux: `python3 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt`, then the same commands.
 
-- **Server:** `ws://<host>:8000/ws`, `http://<host>:8000/v1/...`, the browser demo at `http://<host>:8000/`, the session-backed trip dashboard at `http://<host>:8000/trip`, and `GET /health`. The browser resumes the same journey and replays missed events after reconnect; check-in, parking assignment, AR guidance and key controls are explicitly demo-only.
+- **Server:** `ws://<host>:8000/ws`, `http://<host>:8000/v1/...`, the browser demo at `http://<host>:8000/`, the session-backed trip dashboard at `http://<host>:8000/trip`, and `GET /health`. The browser resumes the same journey and replays missed events after reconnect. The shortened HackaTUM demo focuses on booking, branch directions, AR parking, the simulated digital key and return; check-in and vehicle inspections are not part of the presentation flow.
 - **CLI against the server:** `python cli.py --ws ws://localhost:8000/ws`.
 
 ### Go live (real SIXT, real LLM, real weather/routes)
@@ -38,7 +38,7 @@ WEATHER_OVERRIDE=                    # set "sunny" on demo day to show the conve
 ## Voice: choosing and testing models
 The gateway has no speech, transcription or realtime models. iOS uses device TTS/STT (`AVSpeechSynthesizer` and `SFSpeechRecognizer`); the browser demo uses the Web Speech API (or GPT-Live when enabled). Note that Chrome's SpeechRecognition sends microphone audio to the browser vendor's speech service.
 
-- **Two-model voice (`OPENER_MODEL=gpt-4o-mini`):** a fast model speaks one contextual acknowledgment about 0.5 s after the customer stops talking, while the main model plans and calls tools. The opener is filtered: anything with digits, prices, questions or booking claims is dropped.
+- **Single coherent voice by default:** the optional fast opener is disabled in `.env.example`; generic timed acknowledgments and tool-progress filler speech are disabled so the main assistant owns the conversation. Keep `OPENER_ENABLED=false`, `OPENER_MODEL=` and `ACK_AFTER_MS=0` for the demo. See [docs/VOICE_QUALITY.md](docs/VOICE_QUALITY.md).
 - **Speech normalization:** spoken text is normalized for TTS ("82.81 EUR" → "82 euros 81", "689 km" → "689 kilometres", reservation numbers read digit by digit). Captions keep the raw text.
 - **Listen side by side** in the browser demo:
   - `http://localhost:8000/?model=claude-haiku-5.5`
@@ -48,7 +48,7 @@ The gateway has no speech, transcription or realtime models. iOS uses device TTS
 - **Benchmark (scored):** `python scripts/voice_bench.py --runs 2 --models claude-haiku-5.5 gpt-5.6 claude-sonnet-5.5` writes `bench_results/voice_bench_*.md`. It reports time to the first real sentence, turn time, words per turn, correctness checks, and full transcripts.
 - **Rate limit:** the gateway key allows **60 requests/min, shared by the team**. A turn uses 2–4 requests. `LLM_RPM` paces the client, 429s are retried briefly, and `LLM_FALLBACK_MODELS` covers outages. Don't run the benchmark during the live demo.
 
-## The demo (about 3 minutes)
+## The demo (about 2 minutes)
 Start the server live, or use `cli.py`. In the CLI, `/advance <moment>` jumps the journey clock.
 
 1. *"I'm going to Italy this weekend with my boyfriend and my dog. I only drive BMW. Find me something comfortable."*
@@ -68,11 +68,7 @@ Start the server live, or use `cli.py`. In the CLI, `/advance <moment>` jumps th
 3. *"Take the BMW, add cross-border and unlimited kilometres."*
    - A real SIXT booking draft and the real final summary: exact total, price lines, terms, pay at pickup.
 4. **Tap Confirm (or `/confirm`):** the real `ConfirmBooking` runs, falling back to a reservation flagged as simulated.
-5. **Proactive moments:**
-   - `/advance day_before`: the check-in reminder plus snow on the Brenner.
-   - `/advance flight_delayed`: "your flight lands 45 minutes late, move the pickup?"
-   - `/advance arrived`: "Welcome to Munich Airport. Your car is on level 3, spot …".
-   - `/advance return_eve`: "leave Florence around 09:30".
+5. **Proactive travel companion:** show one relevant weather/traffic reminder, then demonstrate branch directions, AR parking arrival, the simulated digital key and the return summary. See [`../demo-assets/DEMO_SCRIPT.md`](../demo-assets/DEMO_SCRIPT.md) for the shortened presenter flow..
 
 ## What's real and what's simulated
 `GET /health` reports this at runtime.

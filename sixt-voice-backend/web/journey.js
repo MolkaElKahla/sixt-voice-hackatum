@@ -1,11 +1,9 @@
-/* Journey lifecycle for /trip: timeline, digital check-in, guided pickup inspection, branch route, AR parking guidance,
-   digital key, companion notifications, return inspection and the finish screen.
+/* Journey lifecycle for /trip: reservation, branch route, AR parking guidance, digital key,
+   proactive companion notifications, return plan and the finish screen.
 
    Honesty rules (also shown in the UI):
    - Booking data is real when it comes from a confirmed session; /trip?demo=1 uses a fixed, labelled demo reservation.
-   - Everything after the booking (documents, inspection analysis, parking spot, key, traffic/weather events) is a
-     simulation and is labelled "Simulated". Nothing is uploaded, stored or verified by an identity or vehicle service.
-   - Inspection "AI results" are deterministic illustrations. No damage-detection model is running.
+   - The branch/parking assignment, digital key and traffic/weather events in demo mode are labelled simulations.
    - The digital key is a visual simulation; there is no connection to SIXT's vehicle access systems.
    Depends on the inline script of trip.html (D, state, save, show, say, toast, fmt, img, render...) and JourneyArt. */
 (() => {
@@ -26,17 +24,11 @@
   if (DEMO && q.get("reset") === "1") { localStorage.removeItem(progressKey); location.replace("/trip?demo=1"); return; }
 
   /* ------------------------------------------------------------------ state */
-  const DEFAULTS = { pre: 0, loc: 0, ar: 0, ret: 0, fin: 0, docs: {}, at: {}, notes: {} };
+  const DEFAULTS = { loc: 0, ar: 0, ret: 0, fin: 0, at: {}, notes: {} };
   for (const k of Object.keys(DEFAULTS)) if (!(k in state)) state[k] = DEFAULTS[k];
 
   const DEMO_JOURNEY = {
-    checklist: [
-      { id: "online_checkin", title: "Digital check-in", detail: "Licence, ID and agreement, all simulated in this demo.", simulated: true },
-      { id: "licence", title: "Driving licence", detail: "Bring a valid driving licence for every driver; held for at least one year." },
-      { id: "id", title: "ID card or passport", detail: "Required for the main driver." },
-      { id: "card", title: "Credit card in the driver's name", detail: "Payment is at pickup; a deposit is blocked on the card." },
-      { id: "pet", title: "Pet travel kit", detail: "Crate or harness for the dog, and a blanket for the boot." },
-    ],
+    checklist: [],
     pickup: {
       instruction: "Your car is in the rental car park, level 3, spot 52 (plate M-SX 4821). Collect the key at the SIXT desk, or use the SIXT app's digital key if it's offered. From arrivals, follow the 'Car Rental / Mietwagen' signs to the SIXT desk.",
       assignment: { parking: "the rental car park, level 3", spot: "52", plate: "M-SX 4821", simulated: true, source: "simulated assignment (demo)",
@@ -45,7 +37,7 @@
     },
     return: { return_station: "Munich Airport", return_at: "2026-12-06T16:00", leave_destination_by: "2026-12-06T07:45",
       fuel: "Return with the same fuel level as at pickup (or book the refuelling service).",
-      checklist: ["remove personal items", "photos of the car at return", "keys to the SIXT desk or key box"] },
+      checklist: ["Remove personal belongings", "Follow the SIXT return signs", "Return the key as instructed by the branch"] },
   };
   function seedDemo() {
     D = { confirmation: "DEMO-4821", status: "confirmed", stage: "preparation", source: "demo",
@@ -59,8 +51,8 @@
     renderLiveJourney(DEMO_JOURNEY);
     $("#dataStatus").textContent = "Demo journey · simulated reservation";
     $("#dataStatus").className = "pill warn";
-    $("#sub").textContent = "A deterministic demo journey: one fixed, simulated reservation, then every stage from check-in to return.";
-    $("#tripNotice").textContent = "Demo journey: a fixed, simulated reservation. Every stage after booking is a labelled simulation.";
+    $("#sub").textContent = "A deterministic demo journey from pickup guidance to digital key and return.";
+    $("#tripNotice").textContent = "Demo journey: a fixed, simulated reservation. Branch assignment, parking guidance and digital key are labelled simulations.";
   }
 
   const confirmed = () => D.status === "confirmed";
@@ -77,12 +69,10 @@
   /* ------------------------------------------------------------------ steps / timeline */
   const STEPS = [
     { k: "book", t: "Reservation", sub: "Confirmed", done: () => confirmed() },
-    { k: "check", t: "Check-in", sub: "Documents", done: () => !!(state.lic && state.id && state.agr) },
-    { k: "insp", t: "Pickup inspection", sub: "10 views", done: () => !!state.pre },
     { k: "loc", t: "Find branch", sub: "Route", done: () => !!state.loc },
     { k: "ar", t: "Find your car", sub: "AR guidance", done: () => !!state.ar },
     { k: "key", t: "Digital key", sub: "Unlock", done: () => !!state.unlock },
-    { k: "ret", t: "Return", sub: "Inspection", done: () => !!state.ret },
+    { k: "ret", t: "Return", sub: "Return plan", done: () => !!state.ret },
     { k: "fin", t: "Complete", sub: "Summary", done: () => !!state.fin },
   ];
   const firstOpen = () => { const i = STEPS.findIndex((s) => !s.done()); return i < 0 ? STEPS.length : i; };
@@ -101,7 +91,7 @@
     const cur = firstOpen();
     const c = STEPS.filter((s) => s.done()).length;
     const pct = c === 0 ? 0 : c >= STEPS.length ? 1 : (c - 1 + 0.5) / (STEPS.length - 1);
-    return `<div class="jx-tl-row"><div class="jx-tl-fill" style="width:calc((100% - 100% / 8) * ${pct.toFixed(3)})"></div>${STEPS.map((s, i) => {
+    return `<div class="jx-tl-row"><div class="jx-tl-fill" style="width:calc((100% - 100% / ${STEPS.length}) * ${pct.toFixed(3)})"></div>${STEPS.map((s, i) => {
       const d = s.done();
       return `<div class="jx-n ${d ? "done" : i === cur ? "cur" : ""}" data-k="${s.k}"><i>${d ? "✓" : i + 1}</i><b>${s.t}</b><small>${d ? esc(doneAt(s.k) || "Done") : i === cur ? "Next up" : s.sub}</small></div>`;
     }).join("")}</div>`;
@@ -109,12 +99,10 @@
 
   const NEXT = {
     book: () => ({ h: "Book your car first.", p: "Talk to Hey SIXT and confirm a booking. Your journey starts the moment it is confirmed.", cta: "Open booking", href: "/" }),
-    check: () => ({ h: "Check in in three quick steps.", p: "Driving licence, ID and agreement. It takes about a minute and saves the queue at the counter.", cta: "Start check-in", go: () => { show("check"); setTimeout(autoNextDoc, 350); } }),
-    insp: () => ({ h: "Document the car before you leave.", p: "Ten guided views. Point, tap the shutter, and the next angle appears by itself.", cta: "Start pickup inspection", go: () => show("hand") }),
     loc: () => ({ h: "Let's get you to the branch.", p: `Share your location and I'll find the best way to ${branch().title}.`, cta: "Find my branch", go: () => show("find") }),
     ar: () => { const a = assign(); return { h: "Now, let's find your car.", p: a ? `Level ${levelOf(a)} · Zone ${zoneOf(a)} · Spot ${a.spot} (simulated demo assignment).` : "Your exact spot is assigned at the desk.", cta: "Start AR navigation", go: () => { show("find"); setTimeout(openAR, 250); } }; },
     key: () => ({ h: "Your phone is the key.", p: `Simulated digital key for reservation ${reservationId()}.`, cta: "Open digital key", go: () => show("key") }),
-    ret: () => ({ h: "Ready to hand the car back?", p: "A guided return inspection of 12 views, compared with your pickup record.", cta: "Return the vehicle", go: () => show("ret") }),
+    ret: () => ({ h: "Time to bring your car back?", p: `Your return is planned for ${hhmm(D.dropoff_at)} at ${D.dropoff_location || D.pickup_location || "your SIXT branch"}. I'll help you plan the final leg without a last-minute rush.`, cta: "Open return plan", go: () => show("ret") }),
     fin: () => ({ h: "That's the whole journey.", p: "Your summary is ready.", cta: "See my summary", go: () => show("done") }),
   };
 
@@ -181,7 +169,7 @@
   /* ------------------------------------------------------------------ navigation */
   function buildNav() {
     const nav = $q("#nav");
-    const tabs = [["trip", "🏠", "Trip"], ["check", "✅", "Check-in"], ["hand", "📸", "Inspect"], ["find", "📍", "Find car"], ["key", "🔑", "Key"], ["ret", "🏁", "Return"]];
+    const tabs = [["trip", "🏠", "Trip"], ["find", "📍", "Find car"], ["key", "🔑", "Digital key"], ["ret", "🏁", "Return"]];
     nav.innerHTML = tabs.map(([v, i, t]) => `<button type="button" data-v="${v}"${v === "trip" ? ' class="on"' : ""}><i>${i}</i>${t}</button>`).join("");
     nav.querySelectorAll("button").forEach((b) => (b.onclick = () => show(b.dataset.v)));
     const base = window.show;
@@ -194,14 +182,12 @@
     $q("#moment") && v !== "trip" && $q("#moment").remove();
     if (v === "ret") { renderRet(); if (state.unlock) pushNote("ret"); }
     if (v === "done") renderDone();
-    if (v === "check") renderCheck();
-    if (v === "hand") renderHand();
     if (v === "find") renderFind();
     if (v === "key") renderKey();
     scrollTo(0, 0);
   }
   function markNav() {
-    const done = { check: STEPS[1].done(), hand: STEPS[2].done(), find: STEPS[4].done(), key: STEPS[5].done(), ret: STEPS[6].done(), trip: STEPS[7].done() };
+    const done = { find: STEPS[1].done(), key: STEPS[3].done(), ret: STEPS[4].done(), trip: STEPS[5].done() };
     document.querySelectorAll("#nav button").forEach((b) => b.classList.toggle("done", !!done[b.dataset.v]));
   }
 
@@ -215,7 +201,7 @@
       <div class="jx-card"><h3>Your concierge</h3><div class="jx-feed" id="jxFeed"></div></div>`;
     hero.after(sec);
     const stepper = $q(".stepper");
-    if (stepper) stepper.style.display = "none"; // superseded by the 8-step timeline
+    if (stepper) stepper.style.display = "none"; // superseded by the focused six-stage timeline
   }
 
   /* ------------------------------------------------------------------ check-in */
@@ -834,25 +820,33 @@
     const sec = document.createElement("section");
     sec.className = "view";
     sec.id = "v-ret";
-    sec.innerHTML = `<h1>Return your car</h1><p class="lead">A guided return inspection with 12 views, compared with your pickup record. Results are simulated illustrations.</p>
+    sec.innerHTML = `<h1>Return your car</h1><p class="lead">A simple return plan, with the details you need and a clear finish to your journey.</p>
       <div class="jx-ret"><div class="card glass jx-plan" id="jxPlan"></div><div class="card glass" id="jxRetGo"></div></div>`;
     $q(".wrap").append(sec);
   }
   function renderRet() {
     const r = (liveJourney && liveJourney.return) || {};
-    $q("#jxPlan").innerHTML = `<h3>Return plan</h3>
-      <div class="li"><div class="ico">📍</div><div><b>${esc(r.return_station || D.dropoff_location || D.pickup_location || "Return branch")}</b><small>Return by ${esc(fmt(r.return_at || D.dropoff_at))}</small></div></div>
-      <div class="li"><div class="ico">🕖</div><div><b>Leave around ${esc(leaveBy())}</b><small>Includes a buffer · estimated, not live traffic</small></div></div>
-      <div class="li"><div class="ico">⛽</div><div><b>Fuel</b><small>${esc(r.fuel || "Return with the same fuel level as at pickup.")}</small></div></div>
-      ${(r.checklist || []).map((c) => `<div class="li"><div class="ico">✓</div><div><b>${esc(String(c).replace(/^./, (x) => x.toUpperCase()))}</b></div></div>`).join("")}`;
+    const station = r.return_station || D.dropoff_location || D.pickup_location || "Return branch";
+    const due = r.return_at || D.dropoff_at;
+    $q("#jxPlan").innerHTML = `<h3>Your return plan</h3>
+      <div class="li"><div class="ico">📍</div><div><b>${esc(station)}</b><small>Return by ${esc(fmt(due))}</small></div></div>
+      <div class="li"><div class="ico">🕖</div><div><b>Leave around ${esc(leaveBy())}</b><small>Estimated departure with a time buffer · not live traffic</small></div></div>
+      <div class="li"><div class="ico">⛽</div><div><b>Fuel</b><small>${esc(r.fuel || "Follow the fuel level stated in your rental agreement.")}</small></div></div>
+      ${(r.checklist || ["Remove personal belongings", "Follow the SIXT return signs", "Return the key as instructed by the branch"]).map((c) => `<div class="li"><div class="ico">✓</div><div><b>${esc(String(c).replace(/^./, (x) => x.toUpperCase()))}</b></div></div>`).join("")}`;
     const ready = !!state.unlock;
-    $q("#jxRetGo").innerHTML = `<h3>Return inspection</h3>
-      ${state.ret ? `<p class="fine">Completed at ${esc(state.ret.at)}.</p><button type="button" class="jx-cta" id="jxRetBtn">See my summary</button>`
-        : `<p class="fine" style="margin-bottom:16px">Twelve guided views: exterior, interior, odometer, fuel level and boot. Tap the shutter; the next view follows by itself.</p>
-        <div class="jx-banner">📸 Simulated analysis. Not a damage assessment and not a SIXT return receipt.</div>
-        <button type="button" class="jx-cta" id="jxRetBtn" ${ready ? "" : "disabled"}>Start return inspection</button>
-        ${ready ? "" : '<p class="fine" style="margin-top:12px">Available once you have collected your car.</p>'}`}`;
-    $q("#jxRetBtn").onclick = () => (state.ret ? show("done") : openInsp("ret"));
+    $q("#jxRetGo").innerHTML = `<h3>${state.ret ? "Return completed" : "Finish your rental"}</h3>
+      ${state.ret ? `<p class="fine">Your demo return was completed at ${esc(state.ret.at || "")}. Your journey summary is ready.</p><button type="button" class="jx-cta" id="jxRetBtn">View journey summary</button>`
+        : `<p class="fine" style="margin-bottom:16px">When you've parked at the return branch and handed back the vehicle key, complete this demo journey.</p>
+        <div class="jx-banner">Demo interaction · this does not return or modify a real SIXT reservation.</div>
+        <button type="button" class="jx-cta" id="jxRetBtn" ${ready ? "" : "disabled"}>Complete demo return</button>
+        ${ready ? "" : '<p class="fine" style="margin-top:12px">Available after the demo digital key has been used.</p>'}`}`;
+    $q("#jxRetBtn").onclick = () => {
+      if (state.ret) { show("done"); return; }
+      state.ret = { at: nowT(), simulated: true };
+      save();
+      complete("ret");
+      finishJourney();
+    };
   }
   function finishJourney() {
     state.fin = 1; save();
@@ -867,16 +861,15 @@
   }
   function renderDone() {
     const sec = $q("#v-done");
-    const marks = (state.ret ? state.ret.shots : []).flatMap((s) => s.marks.map((m, i) => ({ ...m, kind: s.kinds[i] })));
     sec.innerHTML = `<div class="jx-done-hero"><div class="jx-confetti" id="jxConf"></div><div class="tick">✓</div><h1>Journey complete.</h1>
       <p class="lead" style="margin:0 auto">${esc(vehicleName())} · ${esc(D.pickup_location || "")} → ${esc(D.destination || "")}</p>
-      <div class="jx-quote">“That's everything. Your return inspection is complete, and you're all set. Hope you had a brilliant trip. See you next time!”</div></div>
+      <div class="jx-quote">“That's everything. Your return plan is complete and your demo journey is closed. Hope you had a brilliant trip. See you next time!”</div></div>
       <div class="jx-done-grid"><div class="jx-stat"><small>Reservation</small><b style="font-size:20px">${esc(reservationId())}</b></div>
         <div class="jx-stat"><small>Distance driven</small><b>1,372 km</b></div>
-        <div class="jx-stat"><small>Inspections</small><b>${state.pre ? 1 : 0} + ${state.ret ? 1 : 0}</b></div>
+        <div class="jx-stat"><small>Vehicle</small><b>${esc(vehicleName())}</b></div>
         <div class="jx-stat"><small>Digital key</small><b style="font-size:20px">${state.unlock ? "Used · simulated" : "Not used"}</b></div></div>
       <div class="jx-card jx-tl"><h3>Your journey</h3><div class="jx-tl-body">${timelineHTML()}</div></div>
-      <p class="fine" style="margin-top:14px">Simulated stages: documents, inspection analysis, parking spot, digital key and the traffic and weather events. ${marks.length ? `${marks.filter((m) => m.kind === "new").length} new and ${marks.filter((m) => m.kind === "pre").length} pre-existing simulated markers in the return report.` : ""}</p>
+      <p class="fine" style="margin-top:14px">Simulated stages: branch/parking assignment, AR guidance, digital key and selected travel notifications. The demo does not modify a real reservation or vehicle.</p>
       <div style="display:flex;gap:14px;margin-top:18px;flex-wrap:wrap"><a class="jx-cta" href="/" style="min-width:260px">Book another journey</a>
         ${DEMO ? '<button type="button" class="jx-cta ghost" id="jxReplay" style="min-width:220px">Replay demo</button>' : '<button type="button" class="jx-cta ghost" id="jxReplay" style="min-width:220px">Reset journey progress</button>'}</div>`;
     $q("#jxReplay").onclick = resetJourney;
@@ -889,7 +882,7 @@
         conf.append(el);
       }
     }
-    if (!sec.dataset.said) { sec.dataset.said = "1"; say("That's everything. Your return inspection is complete, and you're all set. Hope you had a brilliant trip. See you next time!"); }
+    if (!sec.dataset.said) { sec.dataset.said = "1"; say("That's everything. Your return plan is complete and your demo journey is closed. Hope you had a brilliant trip. See you next time!"); }
   }
   function resetJourney() {
     localStorage.removeItem(progressKey);
@@ -907,13 +900,10 @@
   function init() {
     buildNav();
     buildTop();
-    buildCheck();
-    buildHand();
     buildFind();
     buildKey();
     buildRet();
     buildDone();
-    buildInspection();
     buildAR();
     const rb = window.renderBookingData, rl = window.renderLiveJourney;
     window.renderBookingData = (...a) => { const r = rb(...a); refresh(); loadPhoto(); return r; };
@@ -927,9 +917,9 @@
       $q("#jxReset").onclick = resetJourney;
     }
     loadPhoto();
-    renderCheck(); renderHand(); renderFind(); renderKey(); renderRet();
+    renderFind(); renderKey(); renderRet();
     refresh();
-    if (confirmed() && !STEPS[1].done()) setTimeout(() => pushNote("pre"), 1400);
+    if (confirmed() && !state.notes.pre) setTimeout(() => pushNote("pre"), 1400);
     const v = q.get("view");
     if (v) show(v);
     window.HeySIXT = { state, show, openInsp, openAR, findBranch, unlockKey, resetJourney, steps: () => STEPS.map((s) => [s.k, s.done()]), demo: DEMO };

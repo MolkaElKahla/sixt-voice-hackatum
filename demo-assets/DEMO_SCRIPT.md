@@ -1,18 +1,28 @@
-# Hey SIXT demo script (about 3 minutes)
+# Hey SIXT demo script (about 2 minutes)
 
-Start (from `sixt-voice-backend`):
+## Start
+From `sixt-voice-backend`:
+
 `WEATHER_OVERRIDE=sunny CONTEXT_MODE=live VOICE_ENGINE=browser .venv\Scripts\python.exe -m uvicorn app.server:app --port 8000`
-- Live booking: http://localhost:8000/   - Full journey (deterministic, no LLM): http://localhost:8000/trip?demo=1
-- Reset: "Reset demo" button, or http://localhost:8000/trip?demo=1&reset=1. Add `&speed=2` to shorten pauses.
 
-1. Live (/) say: "I'm going to Italy next weekend with my boyfriend and my dog. I only drive BMW, something comfortable."
-   Then: "Munich Airport, Friday the 4th of December at 10, back Sunday the 6th at 4 in the afternoon. We're driving to Florence."
-   Expect: a short reaction/question, vehicle cards, winter-equipment heads-up, the convertible offered with its price difference.
-   Say "Let's take the convertible with cross-border and unlimited kilometres." Review the summary, ONE click on Confirm, then "Open My journey".
-2. Journey: Start check-in -> demo licence -> ID -> sign (each step opens the next by itself).
-3. Start pickup inspection: tap the shutter 10 times (Space also works). Report appears.
-4. Share location (or Use demo route) -> "Next: find your car with AR": distance falls 140 -> 0 m by itself, then the key opens.
-5. Unlock vehicle -> concierge rain note -> Return -> return inspection (12 shutters) -> pre-existing vs new -> Finish journey.
+- Live booking: http://localhost:8000/
+- Short journey: http://localhost:8000/trip?demo=1
+- Reset: http://localhost:8000/trip?demo=1&reset=1
+- Add `&speed=2` to shorten demo animation pauses.
 
-Fallbacks: live LLM slow/down -> use /trip?demo=1 (no network except the car photo, which falls back to illustrations).
-Location denied -> a labelled demo route is shown. Confirm falls back to a reservation flagged simulated.
+## Live presentation
+
+1. **Live voice booking (0:00–0:45).** Say: “I'm planning a sunny trip to Sicily with my boyfriend. We want to explore the coast, so I'd love something fun but still comfortable.” Let Hey SIXT ask a natural follow-up and gather any required pickup/return details. Show vehicle results and the booking summary. Click **Confirm** once.
+2. **My journey (0:45–1:00).** Open My Journey. Show the reservation and the trip timeline.
+3. **Proactive companion (1:00–1:15).** Show the traffic/weather pickup reminder. It is labelled simulated in demo mode.
+4. **Find the branch (1:15–1:30).** Share location if the browser allows it, or use the labelled demo route.
+5. **Find the car (1:30–1:48).** Start AR guidance. The simulated arrow advances from the parking entrance to the assigned spot automatically.
+6. **Digital key (1:48–2:00).** Arrival opens the digital-key screen. Click Unlock and show the simulated phone-to-car connection.
+7. **Return (optional extra 10–15 seconds).** Open Return, show the return time and departure estimate, then click Complete demo return to reach the final journey summary.
+
+## Accuracy notes
+
+- The voice booking uses the configured LLM and SIXT mode. Check `.env` before presenting; `LLM_MODE=mock` is a scripted test double, not the live conversational model.
+- The demo reservation, parking assignment, AR route, digital key and traffic/weather reminder are simulations.
+- This shortened demo intentionally excludes digital check-in, document upload, pickup inspection and return inspection.
+- The digital key does not connect to SIXT vehicle-access hardware and the demo return does not modify a real reservation.

@@ -113,6 +113,8 @@ canvas#sig{width:100%;height:110px;background:rgba(255,255,255,.05);border:1px d
 <style>
 /* Premium trip screen overrides (loaded after the legacy component styles). */
 body:has(.wrap) { padding-bottom:112px; background:#09090b; }
+/* Retired from the HackaTUM demo flow; compatibility DOM remains hidden for the legacy inline script. */
+#v-check, #v-hand, #agree, #hand { display:none !important; }
 body:has(.wrap) .topbar { max-width:1440px; padding:24px 48px 0; }
 body:has(.wrap) .wrap { width:min(1440px,100%); max-width:none; margin:0 auto; padding:48px 48px 120px; }
 .wrap h1 { font-family:Manrope,sans-serif; font-size:clamp(38px,5vw,58px); line-height:1; letter-spacing:-.07em; font-weight:600; margin:0 0 10px; }
@@ -226,18 +228,18 @@ body:has(.wrap) .round { background:rgba(16,16,19,.65); border-color:rgba(255,25
     <div class="hero"><div class="car-img" id="heroCar"></div><div><h2 id="carName">No booking yet</h2><p id="carMeta"></p><p id="conf"></p></div></div>
     <div style="margin-top:12px"><span class="pill status" id="pillStatus">No active booking</span><span class="pill" id="dataStatus">Connecting to your trip…</span></div>
     <div class="stepper"><div class="fill" id="fill"></div>
-      <div class="st" id="s0"><i>✓</i>Booked</div><div class="st" id="s1"><i>2</i>Check-in</div><div class="st" id="s2"><i>3</i>Pickup</div><div class="st" id="s3"><i>4</i>Return</div></div>
+      <div class="st" id="s0"><i>✓</i>Booked</div><div class="st" id="s1"><i>2</i>Pickup</div><div class="st" id="s2"><i>3</i>On the road</div><div class="st" id="s3"><i>4</i>Return</div></div>
   </div>
   <div class="card glass">
     <div class="li"><div class="ico">📍</div><div><b id="pickLoc">Pickup location not set</b><small id="pickWhen"></small></div></div>
     <div class="li"><div class="ico">🗺</div><div><b id="dest">Your route</b><small id="ret"></small></div></div>
-    <div class="li"><div class="ico">📄</div><div><b>Documents</b><small id="docsTxt">0 of 3 completed</small></div><div class="ring" id="docRing"></div></div>
-    <div class="li" data-go="check" style="cursor:pointer"><div class="ico">✅</div><div><b>Check-in</b><small id="ciTxt">Continue now</small></div><div class="end">›</div></div>
+    <div class="li"><div class="ico">🕒</div><div><b>Pickup time</b><small id="pickupSummary">Your pickup details are shown above.</small></div></div>
+    <div hidden><span id="docsTxt"></span><span id="ciTxt"></span><div id="docRing"></div></div>
   </div>
-  <div class="card glass"><h3>Journey checklist</h3><div id="serverChecklist"><p class="fine">Loading journey details…</p></div></div>
+  <div id="serverChecklist" hidden><p class="fine">Loading journey details…</p></div>
   <div class="card glass"><h3>Pickup guidance</h3><p id="pickupInstruction" class="fine">Available after your booking is confirmed.</p></div>
   <div class="card glass"><h3>Return plan</h3><p id="returnInstruction" class="fine">Your return instructions will appear here.</p></div>
-  <p class="fine" id="tripNotice">Your active booking and journey details will appear here. Demo-only check-in and pickup simulations are labelled.</p>
+  <p class="fine" id="tripNotice">Your active booking and journey details will appear here. Branch, parking and digital-key demo elements are labelled.</p>
 </section>
 
 <!-- 2 CHECK-IN -->
@@ -283,7 +285,7 @@ body:has(.wrap) .round { background:rgba(16,16,19,.65); border-color:rgba(255,25
 </div>
 
 <nav class="bnav" id="nav">
-  <button class="on" data-v="trip"><i>🏠</i>Trip</button><button data-v="check"><i>✅</i>Check-in</button><button data-v="find"><i>🅿️</i>Find car</button><button data-v="key"><i>🔑</i>Key</button><button data-v="hand"><i>🚗</i>Handover</button>
+  <button class="on" data-v="trip"><i>🏠</i>Trip</button><button data-v="find"><i>📍</i>Find car</button><button data-v="key"><i>🔑</i>Digital key</button><button data-v="ret"><i>🏁</i>Return</button>
 </nav>
 
 <!-- agreement sheet -->
@@ -320,7 +322,7 @@ const B=readStorage('sixt-booking');
 let D=B?{...B,status:B.status||'confirmed',reservation:{simulated:!!B.simulated}}:{offer:{},status:'collecting'};
 const sessionId=new URLSearchParams(location.search).get('demo')==='1'?null:localStorage.getItem('sixt-session-id'); /* ?demo=1: deterministic simulated journey, never the live session */
 let liveJourney=null;
-const progressKey=`sixt-trip-progress:${sessionId||'demo'}`;
+const progressKey=`sixt-trip-progress:v2:${sessionId||'demo'}`; // v2 resets the retired check-in/inspection demo states
 const state=Object.assign({lic:0,id:0,agr:0,insp:0,unlock:0,hand:0},readStorage(progressKey,{}));
 const save=()=>localStorage.setItem(progressKey,JSON.stringify(state));
 const toast=t=>{const e=$('#toast');e.textContent=t;e.style.display='block';clearTimeout(toast.t);toast.t=setTimeout(()=>e.style.display='none',2300)};
@@ -379,9 +381,9 @@ function renderBookingData(){
     :D.status==='confirmed'&&source!=='sixt_stage_mcp'&&!simulated
       ?'This saved booking record has no live SIXT verification. Reconnect from the Book tab to refresh its status.'
       :simulated
-    ?'This is a simulated demo reservation. The pickup assignment, check-in and key flows below are also simulated.'
+    ?'This is a simulated demo reservation. Branch guidance, parking assignment and digital key are simulated.'
     :D.status==='confirmed'
-      ?'Booking and trip details are from the active session. Check-in, pickup assignment and key controls are demo interactions.'
+      ?'Booking and trip details are from the active session. Branch navigation, parking assignment and key controls are demo interactions.'
       :'No booking has been confirmed. Vehicle, booking and reservation details are not invented.';
 }
 renderBookingData();
@@ -481,7 +483,7 @@ $$('#nav button').forEach(b=>b.onclick=()=>show(b.dataset.v));$$('[data-go]').fo
 const STEPS=[['lic','Driving Licence','🪪','Scan your licence'],['id','Identity Verification','🙂','Selfie matched to your ID'],['agr','Rental Agreement','✍️','Sign now'],['insp','Vehicle Inspection','🚗','To be done at pickup']];
 function render(){
   const n=['lic','id','agr'].filter(k=>state[k]).length,all=n===3;
-  $('#docRing').style.setProperty('--p',n/3*100);$('#docsTxt').textContent=`Demo walkthrough · ${n} of 3`;$('#ciTxt').textContent=all?'Demo complete':'Demo checklist';
+  $('#docRing').style.setProperty('--p',n/3*100);$('#docsTxt').textContent='';$('#ciTxt').textContent='';$('#pickupSummary').textContent=D.pickup_at?`Scheduled for ${fmt(D.pickup_at)}`:'Pickup details are shown above.';
   const next=STEPS.find(([k])=>k!=='insp'&&!state[k]);
   $('#ciList').innerHTML=STEPS.map(([k,t,ic,d])=>`<div class="li ${next&&next[0]===k?'active':''}" id="r-${k}"><div class="ico">${ic}</div><div><b>${t}</b><small>${state[k]?'Verified':d}</small></div>${state[k]?'<span class="ok">✓</span>':'<span class="end">›</span>'}</div>`).join('');
   $('#ciGo').textContent=next?'Continue check-in':'Check-in complete ✓';$('#ciGo').disabled=!next;
