@@ -76,21 +76,13 @@ let speechBuf = new Map();
 let playTurn = null;
 let playing = false;
 let currentAudio = null;
-const audioBuf = new Map(); // seq -> Promise<objectURL|null>: sentences are synthesised in parallel, played in order
-function fetchAudio(text, lang) {
-  const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), 12000);
-  return fetch("/tts", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ lang: lang || conversationLanguage, text }),
-    signal: ctl.signal
-  })
-    .then((r) => (r.ok ? r.blob() : null))
-    .then((b) => (b && b.size ? URL.createObjectURL(b) : null))
-    .catch(() => null)
-    .finally(() => clearTimeout(timer));
-}
+// Voice engine, chosen by the server (/voice/config): "browser" = the browser's own speech recognition and
+// synthesis (default, no keys); "live" = OpenAI GPT-Live over WebRTC with the SIXT orchestrator as its backend.
+let voiceEngine = "browser";
+const voiceReady = fetch("/voice/config")
+  .then((r) => (r.ok ? r.json() : null))
+  .then((cfg) => { if (cfg && cfg.engine) voiceEngine = cfg.engine; })
+  .catch(() => {});
 let awaitingListen = false;
 let lastPartial = "";
 let lastFinalTranscript = "";
@@ -337,7 +329,6 @@ async function reverseCity(lat, lon) {
 function cancelPlayback() {
   stopVoiceMeter();
   speechBuf.clear();
-  audioBuf.clear();
   expectedSeq = 0;
   if (playing) lastPlaybackEnd = Date.now();
   playing = false;
@@ -466,35 +457,140 @@ function onFinal(raw, alts = []) {
   submitUtterance(command || text, alts);
 }
 
-// ---- ElevenLabs Scribe realtime STT: mic -> PCM16 16 kHz -> /stt (server proxy) -> partial/final text ----
+// ---- Speech input. Browser engine: the Web Speech API (SpeechRecognition) gives partial/final text.
+// The microphone is still opened separately (below) so the local VAD gate can verify real speech energy.
 const WORKLET = `class P extends AudioWorkletProcessor{constructor(){super();this.b=new Int16Array(1600);this.n=0}
 process(i){const c=i[0][0];if(!c)return true;for(let k=0;k<c.length;k++){const v=Math.max(-1,Math.min(1,c[k]));
 this.b[this.n++]=v<0?v*32768:v*32767;if(this.n===1600){this.port.postMessage(this.b.slice().buffer);this.n=0}}return true}}
 registerProcessor("pcm16",P)`;
-let micStream = null, micCtx = null, sttSocket = null, sttRetry = null;
+let micStream = null, micCtx = null, sttRecognizer = null, sttRetry = null;
 let micNodes = null;
 
 function openStt() {
   clearTimeout(sttRetry);
-  if (!micOn) return;
-  const proto = location.protocol === "https:" ? "wss" : "ws";
-  const sock = new WebSocket(`${proto}://${location.host}/stt?lang=${conversationLanguage}`);
-  sock.binaryType = "arraybuffer";
-  sttSocket = sock;
-  sock.onmessage = (m) => {
-    if (sttSocket !== sock) return; // a superseded STT socket must never deliver a second copy of a transcript
-    let ev; try { ev = JSON.parse(m.data); } catch (_) { return; }
-    if (ev.type === "partial") onInterim(ev.text);
-    else if (ev.type === "final") onFinal(ev.text, []);
-    else if (ev.type === "error") {
-      if (ev.code === "no_key") {
-        stopMic().then(() => setHint("Speech recognition needs ELEVENLABS_API_KEY on the server. Type instead."));
-      } else if (ev.code === "quota_exceeded") {
-        stopMic().then(() => setHint("ElevenLabs credits exhausted. Type instead."));
-      } else setHint("Speech recognition hiccup. Reconnecting...");
+  if (!micOn || voiceEngine !== "browser") return;
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) {
+    stopMic().then(() => setHint("This browser has no speech recognition. Use Chrome or Edge, or type instead."));
+    return;
+  }
+  const rec_ = new SR();
+  rec_.continuous = true;
+  rec_.interimResults = true;
+  rec_.maxAlternatives = 3;
+  rec_.lang = ttsLocale || "en-US";
+  sttRecognizer = rec_;
+  rec_.onresult = (e) => {
+    if (sttRecognizer !== rec_) return; // a superseded recognizer must never deliver a second copy
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      const res = e.results[i];
+      const text = res[0].transcript;
+      if (res.isFinal) {
+        const alts = [];
+        for (let k = 1; k < res.length; k++) alts.push(res[k].transcript);
+        onFinal(text, alts);
+      } else {
+        onInterim(text);
+      }
     }
   };
-  sock.onclose = () => { if (sttSocket === sock) sttSocket = null; if (micOn) sttRetry = setTimeout(openStt, 700); };
+  rec_.onerror = (e) => {
+    if (e.error === "not-allowed" || e.error === "service-not-allowed") {
+      stopMic().then(() => setHint("Microphone or speech recognition is blocked. Allow it in the browser, or type instead."));
+    } else if (e.error === "network") {
+      setHint("Speech recognition lost its connection. Retrying...");
+    } // "no-speech" / "aborted" are normal: onend restarts listening
+  };
+  rec_.onend = () => {
+    if (sttRecognizer === rec_) sttRecognizer = null;
+    if (micOn && voiceEngine === "browser") sttRetry = setTimeout(openStt, 250);
+  };
+  try { rec_.start(); } catch (_) { sttRetry = setTimeout(openStt, 500); }
+}
+
+// ---- GPT-Live engine: the mic and the assistant's voice both travel over one WebRTC connection to OpenAI.
+// The server creates the session (the API key never reaches the browser); GPT-Live delegates trip logic to the
+// SIXT orchestrator server-side, whose captions/cards arrive on the usual /ws events.
+let live = null;
+let liveHeard = "", liveHeardTimer = null;
+
+async function startLive() {
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+  });
+  const pc = new RTCPeerConnection();
+  const audio = new Audio();
+  audio.autoplay = true;
+  pc.ontrack = (e) => { audio.srcObject = e.streams[0] || new MediaStream([e.track]); };
+  stream.getTracks().forEach((t) => pc.addTrack(t, stream));
+  const dc = pc.createDataChannel("oai-events"); // must exist before the offer
+  dc.onmessage = (e) => { try { onLiveEvent(JSON.parse(e.data)); } catch (_) { /* ignore malformed */ } };
+  try {
+    await pc.setLocalDescription(await pc.createOffer());
+    await new Promise((resolve) => {
+      if (pc.iceGatheringState === "complete") return resolve();
+      const t = setTimeout(resolve, 6000);
+      pc.onicegatheringstatechange = () => {
+        if (pc.iceGatheringState === "complete") { clearTimeout(t); resolve(); }
+      };
+    });
+    const res = await fetch("/live/session", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        sdp: pc.localDescription.sdp,
+        session_id: localStorage.getItem("sixt-session-id") || "",
+        language: conversationLanguage,
+      }),
+    });
+    if (!res.ok) throw new Error((await res.text()).slice(0, 200) || `HTTP ${res.status}`);
+    const data = await res.json();
+    await pc.setRemoteDescription({ type: "answer", sdp: data.sdp });
+  } catch (err) {
+    stream.getTracks().forEach((t) => t.stop());
+    try { pc.close(); } catch (_) {}
+    throw err;
+  }
+  live = { pc, dc, stream, audio };
+  micStream = stream;
+  micOn = true;
+}
+
+function stopLive() {
+  const l = live;
+  live = null;
+  if (!l) return;
+  try { if (l.dc.readyState === "open") l.dc.send(JSON.stringify({ type: "session.close" })); } catch (_) {}
+  setTimeout(() => { try { l.pc.close(); } catch (_) {} l.audio.srcObject = null; }, 400);
+  clearTimeout(liveHeardTimer);
+  liveHeard = "";
+}
+
+function onLiveEvent(ev) {
+  switch (ev.type) {
+    case "session.started":
+      sessionActive = true;
+      setPhase("listening");
+      setHint("I'm listening.");
+      break;
+    case "session.input_transcript.delta": // fragments only: GPT-Live sends no "final" transcript event
+      liveHeard += ev.delta || "";
+      showYou(liveHeard.trim(), true);
+      clearTimeout(liveHeardTimer);
+      liveHeardTimer = setTimeout(() => {
+        if (liveHeard.trim()) showYou(liveHeard.trim(), false);
+        liveHeard = "";
+      }, 1800);
+      break;
+    case "error":
+      setHint((ev.error && ev.error.message) || "Voice connection problem.");
+      break;
+    case "session.closed":
+      if (micOn) stopMic();
+      break;
+    default:
+      break;
+  }
 }
 
 let micStarting = false;
@@ -502,7 +598,7 @@ async function ensureMic() {
   if (micOn || micStarting) return;
   micStarting = true;
   syncVoiceDock();
-  try { await startMic(); } finally { micStarting = false; syncVoiceDock(); }
+  try { await voiceReady; await startMic(); } finally { micStarting = false; syncVoiceDock(); }
 }
 
 async function stopMic() {
@@ -510,12 +606,13 @@ async function stopMic() {
   micStarting = false;
   clearTimeout(sttRetry);
   sttRetry = null;
-  if (sttSocket) {
-    const socket = sttSocket;
-    sttSocket = null;
-    socket.onclose = null;
-    try { socket.close(1000, "Microphone disabled by user"); } catch (_) { /* already closed */ }
+  if (sttRecognizer) {
+    const r = sttRecognizer;
+    sttRecognizer = null;
+    r.onend = null;
+    try { r.abort(); } catch (_) { /* already stopped */ }
   }
+  stopLive();
   if (micNodes) {
     try { micNodes.source.disconnect(); } catch (_) {}
     try { micNodes.worklet.disconnect(); } catch (_) {}
@@ -546,6 +643,20 @@ async function startMic() {
     return;
   }
 
+  if (voiceEngine === "live") {
+    try {
+      await startLive();
+      return;
+    } catch (err) {
+      // GPT-Live unavailable (no credits, bad key, network): keep the page usable with the browser's own voice.
+      const raw = String(err.message || err);
+      const reason = /no credits|insufficient_quota|\b429\b/i.test(raw) ? "the OpenAI account has no credits" : "it could not connect";
+      voiceEngine = "browser";
+      console.warn("GPT-Live failed:", raw);
+      setHint(`GPT-Live unavailable (${reason}). Using browser voice instead.`);
+    }
+  }
+
   try {
     micStream = await navigator.mediaDevices.getUserMedia({
       audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
@@ -563,9 +674,7 @@ async function startMic() {
     const node = new AudioWorkletNode(micCtx, "pcm16");
     node.port.onmessage = (e) => {
       const frame = e.data;
-      if (sttSocket?.readyState === WebSocket.OPEN) sttSocket.send(frame);
-
-      // One RMS per frame feeds both the VAD gate and (while listening) the waveform.
+      // One RMS per frame feeds both the VAD gate (this audio never leaves the browser) and the waveform.
       const pcm = new Int16Array(frame);
       let sum = 0;
       for (let i = 0; i < pcm.length; i++) {
@@ -586,7 +695,7 @@ async function startMic() {
     micNodes = { source, worklet: node, mute };
 
     micOn = true;
-    rec = { restart() { try { sttSocket?.close(); } catch (_) { /* reconnects with the new language */ } } };
+    rec = { restart() { try { sttRecognizer?.abort(); } catch (_) { /* onend reopens it in the new language */ } } };
     openStt();
   } catch (error) {
     micOn = false;
@@ -633,20 +742,19 @@ function pump() {
     return;
   }
   const seq = expectedSeq;
-  const { text, lang } = speechBuf.get(seq);
-  const pending = audioBuf.get(seq) || fetchAudio(text, lang);
+  const { text } = speechBuf.get(seq);
   speechBuf.delete(seq);
-  audioBuf.delete(seq);
   expectedSeq += 1;
   playing = true;
   setPhase("speaking");
   appendCaption(text);
   const token = {};
   currentAudio = token;
-  // Exactly one completion per sentence: onerror + play().catch can both fire, and a second done()
-  // used to start the next sentence while another was still playing (overlapping audio).
+  // Exactly one completion per sentence (onend, onerror and the safety timer can all fire).
   let finished = false;
+  let guard = null;
   const done = () => {
+    clearTimeout(guard);
     if (finished || currentAudio !== token) return;
     finished = true;
     currentAudio = null;
@@ -655,24 +763,26 @@ function pump() {
     lastPlaybackEnd = Date.now();
     pump();
   };
-  const fallback = () => {
-    if (finished || currentAudio !== token) return;
-    // ElevenLabs is the only voice: never fall back to a robotic browser voice. Show the text instead.
-    setHint("Voice unavailable (ElevenLabs). Showing text.");
-    setTimeout(done, Math.min(4000, 400 + text.length * 45));
+  if (voiceEngine === "live") {
+    // GPT-Live speaks this itself over WebRTC; the sentence is only shown as a caption here.
+    guard = setTimeout(done, Math.min(8000, 300 + text.length * 55));
+    return;
+  }
+  const utter = new SpeechSynthesisUtterance(text);
+  if (voice) { utter.voice = voice; utter.lang = voice.lang; } else utter.lang = ttsLocale;
+  token.utter = utter;
+  guard = setTimeout(done, 2500 + text.length * 90); // Chrome sometimes never fires onend
+  utter.onend = done;
+  utter.onerror = done;
+  utter.onstart = () => {
+    const tick = () => {
+      if (currentAudio !== token || !playing) return;
+      setVoiceLevel(0.2 + Math.random() * 0.45); // speechSynthesis exposes no audio: animate the orb while it speaks
+      voiceMeterFrame = requestAnimationFrame(tick);
+    };
+    tick();
   };
-  pending.then((url) => {
-    if (currentAudio !== token) {
-      if (url) URL.revokeObjectURL(url);
-      return; // cancelled meanwhile
-    }
-    if (!url) return fallback();
-    const audio = new Audio(url);
-    token.audio = audio;
-    audio.onended = () => { URL.revokeObjectURL(url); done(); };
-    audio.onerror = fallback;
-    audio.play().then(() => meterPlayback(audio, token)).catch(fallback);
-  });
+  window.speechSynthesis.speak(utter);
 }
 
 function enqueueSpeech(ev) {
@@ -680,13 +790,11 @@ function enqueueSpeech(ev) {
     playTurn = ev.turn_id;
     expectedSeq = 0;
     speechBuf.clear();
-    audioBuf.clear();
     captionParts = [];
   }
   if (ev.seq < expectedSeq || speechBuf.has(ev.seq)) return; // already played or queued: never twice
   const lang = ev.conversation_language || conversationLanguage;
   speechBuf.set(ev.seq, { text: ev.text, lang });
-  audioBuf.set(ev.seq, fetchAudio(ev.text, lang));
   pump();
 }
 

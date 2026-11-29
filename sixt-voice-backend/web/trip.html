@@ -311,7 +311,7 @@ const progressKey=`sixt-trip-progress:${sessionId||'demo'}`;
 const state=Object.assign({lic:0,id:0,agr:0,insp:0,unlock:0,hand:0},readStorage(progressKey,{}));
 const save=()=>localStorage.setItem(progressKey,JSON.stringify(state));
 const toast=t=>{const e=$('#toast');e.textContent=t;e.style.display='block';clearTimeout(toast.t);toast.t=setTimeout(()=>e.style.display='none',2300)};
-let audio;const say=t=>{try{audio&&audio.pause();fetch('/tts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({lang:'en',text:t})}).then(r=>r.ok?r.blob():null).then(b=>{if(!b)return;const url=URL.createObjectURL(b);audio=new Audio(url);audio.onended=()=>URL.revokeObjectURL(url);audio.play().catch(()=>URL.revokeObjectURL(url))}).catch(()=>{})}catch(e){}};
+const say=t=>{try{if(!window.speechSynthesis)return;speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(t);u.lang='en-US';speechSynthesis.speak(u)}catch(e){}};
 const fmt=i=>{if(!i)return '';const d=new Date(i);return isNaN(d)?i:d.toLocaleString(undefined,{weekday:'short',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})};
 
 /* car silhouette */
