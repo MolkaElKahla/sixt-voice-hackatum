@@ -20,10 +20,10 @@ def exchange(i, tool_content=None):
     return msgs
 
 
-def history(n, tool_every=1):
+def history(n, tool_every=1, offers=40):
     h = []
     for i in range(n):
-        h += exchange(i, big_offers() if i % tool_every == 0 else None)
+        h += exchange(i, big_offers(offers) if i % tool_every == 0 else None)
     return h
 
 
@@ -96,9 +96,15 @@ def test_ledger_survives_extreme_pressure():
     assert "BK-PINNED" in msgs[1]["content"]
 
 
+def test_window_is_verbatim_when_it_fits():
+    h = history(4, offers=8)
+    msgs, stats = fit(h, budget=24000)
+    assert msgs[1:] == h and not stats["compacted"]
+
+
 def test_recent_old_tool_results_shrunk_but_latest_kept():
-    h = history(4)
-    msgs, _ = fit(h, budget=24000)
+    h = history(4, offers=8)
+    msgs, _ = fit(h, budget=4500)
     tools = [m for m in msgs if m.get("role") == "tool"]
     assert len(tools[0]["content"]) < len(h[2]["content"])          # earlier exchange shrunk
     assert tools[-1]["content"] == h[-2]["content"]                  # latest exchange verbatim

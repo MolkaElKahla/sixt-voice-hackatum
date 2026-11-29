@@ -6,7 +6,9 @@
   /health        modes and which integrations are real vs simulated
   /              browser demo
 
-Voice is ElevenLabs end to end: /stt proxies mic audio to Scribe, /tts speaks with ElevenLabs; the client sends text.
+Voice (see live_voice.py): VOICE_ENGINE=browser (default; the browser's own speech recognition + synthesis, the
+client sends text) or VOICE_ENGINE=live (OpenAI GPT-Live: /live/session exchanges the WebRTC offer, the SIXT
+orchestrator is the delegated backend). /voice/config tells the client which one is active.
 """
 from __future__ import annotations
 
@@ -25,34 +27,12 @@ from .config import load_config
 from .llm import make_llm
 from .sessions import SessionManager
 from .store import Store
-from .tts_providers import ElevenLabsTTSProvider
+from .live_voice import LiveBridge, voice_engine
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
-ELEVENLABS_TTS = ElevenLabsTTSProvider()
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 cfg = load_config()
-
-
-async def _tts_prewarm():
-    """Synthesise the fixed fillers/acks once so they play instantly (a few hundred characters of ElevenLabs)."""
-    if not ELEVENLABS_TTS.configured:
-        logging.getLogger("tts").error("ELEVENLABS_API_KEY is not set: the assistant will have NO voice")
-        return
-    from .orchestrator import FILLERS, LOCALIZED_ACKS, LOCALIZED_PROGRESS
-    phrases = [("en", p) for v in FILLERS.values() for p in v]
-    for lang in ("en", "de", "fr"):
-        phrases += [(lang, p) for p in LOCALIZED_ACKS[lang] + LOCALIZED_PROGRESS[lang]]
-    sem = asyncio.Semaphore(2)
-
-    async def one(lang: str, text: str) -> None:
-        async with sem:
-            try:
-                await _cached_synth(text, lang)
-            except Exception as exc:  # noqa: BLE001
-                logging.getLogger("tts").warning("prewarm failed for %r: %s", text, exc)
-
-    await asyncio.gather(*(one(l, t) for l, t in dict.fromkeys(phrases)))
 
 
 @asynccontextmanager
@@ -62,10 +42,10 @@ async def lifespan(app: FastAPI):
     app.state.store = store
     app.state.sessions = SessionManager(cfg, llm, store)
     ticker = asyncio.create_task(app.state.sessions.run_ticker())
-    warm = asyncio.create_task(_tts_prewarm())
+    app.state.live = LiveBridge()
     yield
     ticker.cancel()
-    warm.cancel()
+    await app.state.live.close()
     await app.state.sessions.close_all()
     if hasattr(llm, "close"):
         await llm.close()
@@ -93,7 +73,7 @@ def integrations() -> dict:
         "pickup_assignment": cfg.pickup_assignment,
         "online_checkin": "simulated",
         "push_notifications": "in-app events only (APNs not implemented)",
-        "browser_tts": "ElevenLabs" if ELEVENLABS_TTS.configured else "NOT CONFIGURED (set ELEVENLABS_API_KEY)",
+        "voice": ("OpenAI GPT-Live" if voice_engine()[0] == "live" else "browser speech (SpeechRecognition + speechSynthesis)"),
     }
 
 
@@ -104,92 +84,32 @@ async def health():
             "live_sessions": len(app.state.sessions.live) if hasattr(app.state, "sessions") else 0}
 
 
-TTS_LANGS = ("en", "de", "fr")
-
-_TTS_CACHE: "dict[tuple, bytes]" = {}
-_TTS_INFLIGHT: dict[tuple, asyncio.Task] = {}
-
-
-async def _synth(text: str, language: str) -> bytes:
-    """ElevenLabs only (no other voice, ever). One retry on a transient failure."""
-    if not ELEVENLABS_TTS.configured:
-        raise RuntimeError("ELEVENLABS_API_KEY is not configured")
-    ELEVENLABS_TTS.timeout_s = 15.0
-    last: Exception | None = None
-    for _ in range(2):
-        try:
-            audio = bytearray()
-            async for chunk in ELEVENLABS_TTS.stream(text, language):
-                audio.extend(chunk)
-            if audio:
-                return bytes(audio)
-            last = RuntimeError("ElevenLabs returned no audio")
-        except Exception as exc:  # noqa: BLE001
-            last = exc
-            logging.getLogger("tts").warning("ElevenLabs synthesis failed: %s", exc)
-    raise RuntimeError(f"ElevenLabs synthesis failed: {last}")
+class LiveSessionRequest(BaseModel):
+    sdp: str = Field(min_length=1, max_length=100_000)
+    session_id: str = Field(default="", max_length=64)
+    language: str = Field(default="en", max_length=8)
 
 
-async def _cached_synth(text: str, language: str) -> bytes:
-    key = ("elevenlabs", language, text)
-    if key in _TTS_CACHE:
-        return _TTS_CACHE[key]
-    task = _TTS_INFLIGHT.get(key)
-    if task is None:
-        task = asyncio.create_task(_synth(text, language))
-        _TTS_INFLIGHT[key] = task
-    try:
-        audio = await asyncio.shield(task)
-    finally:
-        if task.done() and _TTS_INFLIGHT.get(key) is task:
-            _TTS_INFLIGHT.pop(key, None)
-    if len(_TTS_CACHE) >= 500:
-        _TTS_CACHE.pop(next(iter(_TTS_CACHE)))
-    _TTS_CACHE[key] = audio
-    return audio
+@app.get("/voice/config")
+async def voice_config():
+    engine, reason = voice_engine()
+    return {"engine": engine, "reason": reason}
 
 
-class TTSRequest(BaseModel):
-    text: str = Field(max_length=600)
-    lang: str = Field(default="en", max_length=8)
-
-
-async def _tts_response(text: str, lang: str):
+@app.post("/live/session")
+async def live_session(request: LiveSessionRequest):
+    """Browser posts its WebRTC SDP offer; we create the GPT-Live session with the server-side API key."""
     from fastapi import HTTPException
-    text = text.strip()[:600]
-    if not text:
-        raise HTTPException(400, "empty text")
-    language = lang.lower().split("-", 1)[0]
-    if language not in TTS_LANGS:
-        language = "en"
-    key = ("elevenlabs", language, text)
-    hdr = {"Cache-Control": "max-age=3600"}
-    if key in _TTS_CACHE:
-        return Response(_TTS_CACHE[key], media_type="audio/mpeg", headers=hdr)
+    if voice_engine()[0] != "live":
+        raise HTTPException(503, "GPT-Live is not enabled (set VOICE_ENGINE=live and OPENAI_API_KEY)")
+    mgr: SessionManager = app.state.sessions
+    session = await mgr.get_or_create(request.session_id or None)
+    language = request.language.lower().split("-", 1)[0]
     try:
-        audio = await _cached_synth(text, language)
-    except Exception as exc:
-        logging.getLogger("tts").exception("Speech synthesis failed")
-        raise HTTPException(502, "tts failed") from exc
-    return Response(audio, media_type="audio/mpeg", headers=hdr)
-
-
-@app.post("/tts")
-async def tts_post(request: TTSRequest):
-    return await _tts_response(request.text, request.lang)
-
-
-@app.get("/tts")
-async def tts_get(text: str, lang: str = "en"):
-    """Compatibility endpoint; clients should POST text to keep it out of request URLs."""
-    return await _tts_response(text, lang)
-
-
-@app.websocket("/stt")
-async def stt_ws(ws: WebSocket, lang: str = "en"):
-    """Mic audio in (PCM16 16 kHz), ElevenLabs Scribe transcripts out."""
-    from .stt_proxy import proxy
-    await proxy(ws, lang.lower().split("-", 1)[0])
+        return await app.state.live.create(session, request.sdp, language if language in ("en", "de", "fr") else "en")
+    except Exception as exc:  # noqa: BLE001
+        logging.getLogger("live").exception("could not start a GPT-Live session")
+        raise HTTPException(502, str(exc)[:300]) from exc
 
 
 @app.get("/trip")

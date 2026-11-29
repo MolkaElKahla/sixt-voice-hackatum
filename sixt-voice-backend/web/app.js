@@ -372,6 +372,36 @@ function submitUtterance(raw, alts = []) {
   });
 }
 
+// ---- Local VAD gate: a transcript alone never interrupts the assistant. Barge-in needs sustained,
+// real speech energy on the mic (energy VAD with adaptive noise floor; frames are 100 ms).
+// A glass dropping or a door slam is shorter than VAD.minSpeechMs and is never confirmed.
+const VAD = {
+  minSpeechMs: 300,     // voiced audio needed before speech counts as confirmed
+  minSilenceMs: 300,    // silence that ends a speech segment
+  floorRatio: 3.0,      // frame is voiced when RMS > noiseFloor * ratio ...
+  absMin: 0.012,        // ... and above this absolute level
+  playbackBoost: 1.6,   // be stricter while our own voice is playing (speaker leakage)
+  confirmedTtlMs: 2500, // a transcript may barge in if speech was confirmed within this window
+};
+const vad = { floor: 0.006, voicedMs: 0, silentMs: 0, speaking: false, confirmedAt: 0 };
+function vadFrame(rms, frameMs = 100) {
+  const boost = playing ? VAD.playbackBoost : 1;
+  const voiced = rms > Math.max(VAD.absMin, vad.floor * VAD.floorRatio) * boost;
+  if (voiced) {
+    vad.voicedMs += frameMs;
+    vad.silentMs = 0;
+    if (vad.voicedMs >= VAD.minSpeechMs) { vad.speaking = true; vad.confirmedAt = Date.now(); }
+  } else {
+    vad.silentMs += frameMs;
+    // learn the room's noise floor from non-speech frames only (slow EMA, bounded)
+    vad.floor = Math.min(0.05, Math.max(0.002, vad.floor * 0.95 + rms * 0.05));
+    if (vad.silentMs >= VAD.minSilenceMs) { vad.voicedMs = 0; vad.speaking = false; }
+  }
+}
+function speechConfirmed() {
+  return vad.speaking || Date.now() - vad.confirmedAt < VAD.confirmedTtlMs;
+}
+
 function beginBarge() {
   cancelPlayback();
   currentTurn = null; // the rest of the interrupted answer must never play
@@ -399,7 +429,8 @@ function onInterim(raw) {
   const words = command.split(/\s+/).filter(Boolean);
   // Barge in only while our voice is actually playing. While we are still thinking, the customer is
   // simply continuing their sentence: the final transcript is merged into the same turn server-side.
-  if (playing && (words.length >= 2 || STOP_WORDS.test(command))) beginBarge();
+  // ... and only on verified speech energy (VAD), never on a bare transcript from background noise.
+  if (playing && speechConfirmed() && (words.length >= 2 || STOP_WORDS.test(command))) beginBarge();
   notePartial(command);
   if (phase !== "speaking") showYou(command, true);
 }
@@ -427,7 +458,11 @@ function onFinal(raw, alts = []) {
     setHint("I'm listening.");
     return;
   }
-  if (playing) beginBarge();
+  if (playing) {
+    // a final transcript while we speak must be backed by real speech on the mic; otherwise it is noise/echo
+    if (!speechConfirmed()) return;
+    beginBarge();
+  }
   submitUtterance(command || text, alts);
 }
 
@@ -530,17 +565,16 @@ async function startMic() {
       const frame = e.data;
       if (sttSocket?.readyState === WebSocket.OPEN) sttSocket.send(frame);
 
-      // The listening waveform is driven by the same real microphone PCM sent to STT.
-      if (phase === "listening") {
-        const pcm = new Int16Array(frame);
-        let sum = 0;
-        for (let i = 0; i < pcm.length; i++) {
-          const sample = pcm[i] / 32768;
-          sum += sample * sample;
-        }
-        const rms = Math.sqrt(sum / Math.max(1, pcm.length));
-        setVoiceLevel(Math.max(0, Math.min(1, (rms - 0.004) * 11)));
+      // One RMS per frame feeds both the VAD gate and (while listening) the waveform.
+      const pcm = new Int16Array(frame);
+      let sum = 0;
+      for (let i = 0; i < pcm.length; i++) {
+        const sample = pcm[i] / 32768;
+        sum += sample * sample;
       }
+      const rms = Math.sqrt(sum / Math.max(1, pcm.length));
+      vadFrame(rms);
+      if (phase === "listening") setVoiceLevel(Math.max(0, Math.min(1, (rms - 0.004) * 11)));
     };
 
     // Keep the worklet in the active audio graph without monitoring the user's mic.

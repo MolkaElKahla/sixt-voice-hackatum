@@ -4,8 +4,8 @@ The old rule ("last 48 messages") limited message *count*, so a handful of large
 (vehicle lists, quotes, raw MCP responses) could still blow the context window. This module builds the
 message list for each LLM call against a *token* budget instead:
 
-* the latest N exchanges (user turn + everything the assistant did in answer) stay verbatim,
-  except that bulky tool results from earlier exchanges are shrunk;
+* the latest N exchanges (user turn + everything the assistant did in answer) stay verbatim while they fit;
+  only when the budget is exceeded are bulky tool results from earlier exchanges shrunk;
 * older exchanges collapse into one compact memory note;
 * facts that must never be lost (booking/offer/reservation ids, prices, protection, extras, consent,
   agreed totals, driver/pickup/return details) are kept in a pinned ledger inside that note, and the
@@ -230,7 +230,8 @@ def fit_context(
 
     steps = [
         # (keep, recent_cap, latest_cap, tight)
-        (keep_exchanges, RECENT_TOOL_TOKENS, None, False),
+        (keep_exchanges, None, None, False),                    # window verbatim: all that is needed when it fits
+        (keep_exchanges, RECENT_TOOL_TOKENS, None, False),      # then shrink bulky tool output of earlier turns
         (keep_exchanges, RECENT_TOOL_TOKENS, 2500, False),
     ]
     steps += [(k, 350, 1500, True) for k in range(keep_exchanges - 1, 1, -1)]
