@@ -6,7 +6,7 @@
   /health        modes and which integrations are real vs simulated
   /              browser demo
 
-Audio stays on the device: the client does STT/TTS and sends text.
+Voice is ElevenLabs end to end: /stt proxies mic audio to Scribe, /tts speaks with ElevenLabs; the client sends text.
 """
 from __future__ import annotations
 
@@ -16,41 +16,43 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
 
 from .api_v1 import router as v1_router
 from .config import load_config
 from .llm import make_llm
 from .sessions import SessionManager
 from .store import Store
+from .tts_providers import ElevenLabsTTSProvider
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
+ELEVENLABS_TTS = ElevenLabsTTSProvider()
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 cfg = load_config()
 
 
-async def _tts_keepwarm():
-    """Keeps the neural-voice connection path warm so the first sentence of a turn isn't a cold start."""
+async def _tts_prewarm():
+    """Synthesise the fixed fillers/acks once so they play instantly (a few hundred characters of ElevenLabs)."""
+    if not ELEVENLABS_TTS.configured:
+        logging.getLogger("tts").error("ELEVENLABS_API_KEY is not set: the assistant will have NO voice")
+        return
     from .orchestrator import FILLERS, LOCALIZED_ACKS, LOCALIZED_PROGRESS
     phrases = [("en", p) for v in FILLERS.values() for p in v]
     for lang in ("en", "de", "fr"):
         phrases += [(lang, p) for p in LOCALIZED_ACKS[lang] + LOCALIZED_PROGRESS[lang]]
-    for lang, text in phrases:  # fixed phrases are cached so they play instantly
-        key = (NEURAL_VOICES[lang], text)
-        for _ in range(2):
+    sem = asyncio.Semaphore(2)
+
+    async def one(lang: str, text: str) -> None:
+        async with sem:
             try:
-                _TTS_CACHE[key] = await asyncio.wait_for(_synth(text, NEURAL_VOICES[lang]), 10)
-                break
-            except Exception:  # noqa: BLE001
-                pass
-    while True:
-        try:
-            await asyncio.wait_for(_synth("Okay.", NEURAL_VOICES["en"]), 8)
-        except Exception:  # noqa: BLE001
-            pass
-        await asyncio.sleep(20)
+                await _cached_synth(text, lang)
+            except Exception as exc:  # noqa: BLE001
+                logging.getLogger("tts").warning("prewarm failed for %r: %s", text, exc)
+
+    await asyncio.gather(*(one(l, t) for l, t in dict.fromkeys(phrases)))
 
 
 @asynccontextmanager
@@ -60,7 +62,7 @@ async def lifespan(app: FastAPI):
     app.state.store = store
     app.state.sessions = SessionManager(cfg, llm, store)
     ticker = asyncio.create_task(app.state.sessions.run_ticker())
-    warm = asyncio.create_task(_tts_keepwarm())
+    warm = asyncio.create_task(_tts_prewarm())
     yield
     ticker.cancel()
     warm.cancel()
@@ -91,6 +93,7 @@ def integrations() -> dict:
         "pickup_assignment": cfg.pickup_assignment,
         "online_checkin": "simulated",
         "push_notifications": "in-app events only (APNs not implemented)",
+        "browser_tts": "ElevenLabs" if ELEVENLABS_TTS.configured else "NOT CONFIGURED (set ELEVENLABS_API_KEY)",
     }
 
 
@@ -101,59 +104,92 @@ async def health():
             "live_sessions": len(app.state.sessions.live) if hasattr(app.state, "sessions") else 0}
 
 
-NEURAL_VOICES = {"en": "en-US-AvaMultilingualNeural", "de": "de-DE-SeraphinaMultilingualNeural",
-                 "fr": "fr-FR-VivienneMultilingualNeural"}
-
+TTS_LANGS = ("en", "de", "fr")
 
 _TTS_CACHE: "dict[tuple, bytes]" = {}
+_TTS_INFLIGHT: dict[tuple, asyncio.Task] = {}
 
 
-async def _synth(text: str, voice: str) -> bytes:
-    import edge_tts
-    audio = bytearray()
-    async for ch in edge_tts.Communicate(text, voice, rate="+4%").stream():
-        if ch["type"] == "audio":
-            audio += ch["data"]
-    if not audio:
-        raise RuntimeError("no audio")
-    return bytes(audio)
+async def _synth(text: str, language: str) -> bytes:
+    """ElevenLabs only (no other voice, ever). One retry on a transient failure."""
+    if not ELEVENLABS_TTS.configured:
+        raise RuntimeError("ELEVENLABS_API_KEY is not configured")
+    ELEVENLABS_TTS.timeout_s = 15.0
+    last: Exception | None = None
+    for _ in range(2):
+        try:
+            audio = bytearray()
+            async for chunk in ELEVENLABS_TTS.stream(text, language):
+                audio.extend(chunk)
+            if audio:
+                return bytes(audio)
+            last = RuntimeError("ElevenLabs returned no audio")
+        except Exception as exc:  # noqa: BLE001
+            last = exc
+            logging.getLogger("tts").warning("ElevenLabs synthesis failed: %s", exc)
+    raise RuntimeError(f"ElevenLabs synthesis failed: {last}")
 
 
-@app.get("/tts")
-async def tts(text: str, lang: str = "en"):
-    """Neural TTS (Microsoft Edge voices, no API key). Hedged: the service has random multi-second connection
-    stalls, so extra requests are raced after 0.8 s and the first to finish wins. Cached per sentence."""
+async def _cached_synth(text: str, language: str) -> bytes:
+    key = ("elevenlabs", language, text)
+    if key in _TTS_CACHE:
+        return _TTS_CACHE[key]
+    task = _TTS_INFLIGHT.get(key)
+    if task is None:
+        task = asyncio.create_task(_synth(text, language))
+        _TTS_INFLIGHT[key] = task
+    try:
+        audio = await asyncio.shield(task)
+    finally:
+        if task.done() and _TTS_INFLIGHT.get(key) is task:
+            _TTS_INFLIGHT.pop(key, None)
+    if len(_TTS_CACHE) >= 500:
+        _TTS_CACHE.pop(next(iter(_TTS_CACHE)))
+    _TTS_CACHE[key] = audio
+    return audio
+
+
+class TTSRequest(BaseModel):
+    text: str = Field(max_length=600)
+    lang: str = Field(default="en", max_length=8)
+
+
+async def _tts_response(text: str, lang: str):
     from fastapi import HTTPException
-    from fastapi.responses import Response
     text = text.strip()[:600]
     if not text:
         raise HTTPException(400, "empty text")
-    voice = NEURAL_VOICES.get(lang, NEURAL_VOICES["en"])
-    key = (voice, text)
+    language = lang.lower().split("-", 1)[0]
+    if language not in TTS_LANGS:
+        language = "en"
+    key = ("elevenlabs", language, text)
     hdr = {"Cache-Control": "max-age=3600"}
     if key in _TTS_CACHE:
         return Response(_TTS_CACHE[key], media_type="audio/mpeg", headers=hdr)
-    tasks = [asyncio.create_task(_synth(text, voice))]
     try:
-        for delay in (0.8, 0.8):
-            done, _ = await asyncio.wait(tasks, timeout=delay, return_when=asyncio.FIRST_COMPLETED)
-            ok = [t for t in done if not t.cancelled() and t.exception() is None]
-            if ok:
-                break
-            tasks.append(asyncio.create_task(_synth(text, voice)))
-        else:
-            done, _ = await asyncio.wait(tasks, timeout=5, return_when=asyncio.FIRST_COMPLETED)
-            ok = [t for t in done if not t.cancelled() and t.exception() is None]
-        if not ok:
-            raise HTTPException(502, "tts failed")
-        audio = ok[0].result()
-    finally:
-        for t in tasks:
-            t.cancel()
-    if len(_TTS_CACHE) > 300:
-        _TTS_CACHE.pop(next(iter(_TTS_CACHE)))
-    _TTS_CACHE[key] = audio
+        audio = await _cached_synth(text, language)
+    except Exception as exc:
+        logging.getLogger("tts").exception("Speech synthesis failed")
+        raise HTTPException(502, "tts failed") from exc
     return Response(audio, media_type="audio/mpeg", headers=hdr)
+
+
+@app.post("/tts")
+async def tts_post(request: TTSRequest):
+    return await _tts_response(request.text, request.lang)
+
+
+@app.get("/tts")
+async def tts_get(text: str, lang: str = "en"):
+    """Compatibility endpoint; clients should POST text to keep it out of request URLs."""
+    return await _tts_response(text, lang)
+
+
+@app.websocket("/stt")
+async def stt_ws(ws: WebSocket, lang: str = "en"):
+    """Mic audio in (PCM16 16 kHz), ElevenLabs Scribe transcripts out."""
+    from .stt_proxy import proxy
+    await proxy(ws, lang.lower().split("-", 1)[0])
 
 
 @app.get("/trip")

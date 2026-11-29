@@ -1,9 +1,7 @@
-"""Optional, provider-neutral cloud TTS evaluation adapters.
+"""Optional provider-neutral TTS adapters for evaluation and the browser demo.
 
-The production mobile path remains on-device AVSpeechSynthesizer. These
-adapters make a credentialed A/B test reproducible before any migration to
-server-generated audio. They stream bytes and report time-to-first-byte (TTFB)
-and total synthesis time without storing customer utterances or API keys.
+The iOS path remains on-device AVSpeechSynthesizer. Providers stream audio bytes
+without storing customer utterances or API keys.
 """
 from __future__ import annotations
 
@@ -121,8 +119,10 @@ class ElevenLabsTTSProvider(_HTTPProvider):
     def __init__(self, api_key: str | None = None, voice_id: str | None = None, model: str | None = None,
                  base_url: str | None = None):
         self.api_key = api_key if api_key is not None else os.getenv("ELEVENLABS_API_KEY", "")
-        self.voice_id = voice_id if voice_id is not None else os.getenv("ELEVENLABS_VOICE_ID", "")
-        self.model = model if model is not None else os.getenv("ELEVENLABS_TTS_MODEL", "eleven_v3_conversational")
+        self.voice_id = voice_id if voice_id is not None else os.getenv(
+            "ELEVENLABS_VOICE_ID", "MFZUKuGQUsGJPQjTS4wC"
+        )
+        self.model = model if model is not None else os.getenv("ELEVENLABS_TTS_MODEL", "eleven_v4")
         self.base_url = (base_url if base_url is not None else os.getenv("ELEVENLABS_TTS_BASE_URL", "https://api.elevenlabs.io/v1")).rstrip("/")
 
     @property

@@ -53,8 +53,13 @@ let currentAudio = null;
 const audioBuf = new Map(); // seq -> Promise<objectURL|null>: sentences are synthesised in parallel, played in order
 function fetchAudio(text) {
   const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), 3200);
-  return fetch(`/tts?lang=${conversationLanguage}&text=${encodeURIComponent(text)}`, { signal: ctl.signal })
+  const timer = setTimeout(() => ctl.abort(), 12000);
+  return fetch("/tts", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ lang: conversationLanguage, text }),
+    signal: ctl.signal
+  })
     .then((r) => (r.ok ? r.blob() : null))
     .then((b) => (b && b.size ? URL.createObjectURL(b) : null))
     .catch(() => null)
@@ -146,12 +151,7 @@ function setConversationLanguage(language, notifyServer = true) {
   localStorage.setItem("sixt-language", language);
   languageSelect.value = language;
   pickVoice();
-  if (rec) {
-    rec.lang = ttsLocale;
-    if (changed && micOn) {
-      try { rec.stop(); } catch (_) { /* recognition may already be stopping */ }
-    }
-  }
+  if (rec && changed && micOn) rec.restart();
   if (notifyServer) {
     send({
       type: "set_language",
@@ -284,56 +284,63 @@ function onFinal(raw, alts = []) {
   submitUtterance(command || text, alts);
 }
 
-function ensureMic() {
-  const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!Rec) {
-    setHint("This browser has no speech recognition. Type the trip instead.");
+// ---- ElevenLabs Scribe realtime STT: mic -> PCM16 16 kHz -> /stt (server proxy) -> partial/final text ----
+const WORKLET = `class P extends AudioWorkletProcessor{constructor(){super();this.b=new Int16Array(1600);this.n=0}
+process(i){const c=i[0][0];if(!c)return true;for(let k=0;k<c.length;k++){const v=Math.max(-1,Math.min(1,c[k]));
+this.b[this.n++]=v<0?v*32768:v*32767;if(this.n===1600){this.port.postMessage(this.b.slice().buffer);this.n=0}}return true}}
+registerProcessor("pcm16",P)`;
+let micStream = null, micCtx = null, sttSocket = null, sttRetry = null;
+
+function openStt() {
+  clearTimeout(sttRetry);
+  if (!micOn) return;
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  const sock = new WebSocket(`${proto}://${location.host}/stt?lang=${conversationLanguage}`);
+  sock.binaryType = "arraybuffer";
+  sttSocket = sock;
+  sock.onmessage = (m) => {
+    let ev; try { ev = JSON.parse(m.data); } catch (_) { return; }
+    if (ev.type === "partial") onInterim(ev.text);
+    else if (ev.type === "final") onFinal(ev.text, []);
+    else if (ev.type === "error") {
+      if (ev.code === "no_key") { micOn = false; setHint("Speech recognition needs ELEVENLABS_API_KEY on the server. Type instead."); }
+      else if (ev.code === "quota_exceeded") { micOn = false; setHint("ElevenLabs credits exhausted. Type instead."); }
+      else setHint("Speech recognition hiccup. Reconnecting...");
+    }
+  };
+  sock.onclose = () => { if (sttSocket === sock) sttSocket = null; if (micOn) sttRetry = setTimeout(openStt, 700); };
+}
+
+let micStarting = false;
+async function ensureMic() {
+  if (micOn || micStarting) return;
+  micStarting = true;
+  try { await startMic(); } finally { micStarting = false; }
+}
+
+async function startMic() {
+  if (!navigator.mediaDevices?.getUserMedia || !window.AudioWorkletNode) {
+    setHint("This browser can't capture the microphone. Type the trip instead.");
     return;
   }
-  if (micOn) return;
-  rec = new Rec();
-  rec.continuous = true;
-  rec.interimResults = true;
-  rec.maxAlternatives = 4;
-  rec.lang = { en: "en-US", de: "de-DE", fr: "fr-FR" }[conversationLanguage];
-  rec.onresult = (event) => {
-    let interim = "";
-    let finalText = "";
-    let alts = [];
-    for (let i = event.resultIndex; i < event.results.length; i++) {
-      const piece = event.results[i][0].transcript;
-      if (event.results[i].isFinal) {
-        finalText += piece;
-        for (let j = 1; j < event.results[i].length; j++) alts.push(event.results[i][j].transcript);
-      }
-      else interim += piece;
-    }
-    if (interim) onInterim(interim);
-    if (finalText) onFinal(finalText, alts);
-  };
-  rec.onerror = (event) => {
-    if (event.error === "not-allowed" || event.error === "service-not-allowed") {
-      micOn = false;
-      setHint("Mic is blocked. Type the trip instead.");
-    } else if (event.error === "no-speech") {
-      setHint("I didn't hear anything. Try again, or type your message.");
-    } else if (event.error === "audio-capture") {
-      micOn = false;
-      setHint("Microphone unavailable. Check its connection or type your message.");
-    } else if (event.error === "network") {
-      setHint("Speech recognition lost its connection. Try again, or type your message.");
-    }
-  };
-  rec.onend = () => {
-    if (!micOn) return;
-    try { rec.start(); } catch (_) { /* already started */ }
-  };
   try {
-    rec.start();
-    micOn = true;
+    micStream = await navigator.mediaDevices.getUserMedia({
+      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    });
   } catch (_) {
-    setHint("Mic didn't start. Type the trip instead.");
+    setHint("Mic is blocked. Type the trip instead.");
+    return;
   }
+  micCtx = new AudioContext({ sampleRate: 16000 }); // the browser resamples the mic to 16 kHz for us
+  const url = URL.createObjectURL(new Blob([WORKLET], { type: "application/javascript" }));
+  await micCtx.audioWorklet.addModule(url);
+  URL.revokeObjectURL(url);
+  const node = new AudioWorkletNode(micCtx, "pcm16");
+  node.port.onmessage = (e) => { if (sttSocket?.readyState === WebSocket.OPEN) sttSocket.send(e.data); };
+  micCtx.createMediaStreamSource(micStream).connect(node);
+  micOn = true;
+  rec = { restart() { try { sttSocket?.close(); } catch (_) { /* reconnects with the new language */ } } };
+  openStt();
 }
 
 function pickVoice(language = conversationLanguage, locale = ttsLocale) {
@@ -379,12 +386,9 @@ function pump() {
   const done = () => { if (currentAudio === token) currentAudio = null; playing = false; pump(); };
   const fallback = () => {
     if (currentAudio !== token) return;
-    const utter = new SpeechSynthesisUtterance(text);
-    utter.rate = 1.02;
-    utter.lang = ttsLocale;
-    if (voice) utter.voice = voice;
-    utter.onend = utter.onerror = done;
-    window.speechSynthesis.speak(utter);
+    // ElevenLabs is the only voice: never fall back to a robotic browser voice. Show the text instead.
+    setHint("Voice unavailable (ElevenLabs). Showing text.");
+    setTimeout(done, Math.min(4000, 400 + text.length * 45));
   };
   pending.then((url) => {
     if (currentAudio !== token) return; // cancelled meanwhile

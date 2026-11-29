@@ -38,7 +38,7 @@ TOOL_SCHEMAS = [
             "vehicle search and the weather/route checks in the background."),
         "parameters": {"type": "object", "properties": {
             "destination": {"type": "string", "description": "Where they are driving to (city or country). Not the return branch."},
-            "pickup_location": {"type": "string", "description": "SIXT branch, airport or city, e.g. 'Munich Airport'"},
+            "pickup_location": {"type": "string", "description": "SIXT branch, airport or city, exactly as the customer said it. Never guess or default it; ask if unknown."},
             "dropoff_location": {"type": "string", "description": "Only if the car is returned somewhere else"},
             "pickup_at": {"type": "string"}, "dropoff_at": {"type": "string"},
             "vehicle_class": {"type": "string", "description": "Only if they asked for one: SUV, Wagon, Sedan, Convertible, Van, Electric, Premium"},

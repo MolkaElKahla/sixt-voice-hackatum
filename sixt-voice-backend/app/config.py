@@ -14,7 +14,7 @@ except ImportError:  # dotenv is optional
 
 _ALLOWED_LLM_MODES = {"mock", "live", "openai", "anthropic", "gateway"}
 _ALLOWED_REASONING_EFFORT = {"", "minimal", "low", "medium", "high"}
-_ALLOWED_MCP_MODES = {"mock", "live", "http", "sse"}
+_ALLOWED_MCP_MODES = {"mock", "real", "live", "http", "sse"}
 _ALLOWED_TOOLSETS = {"journey", "raw_mcp"}
 _ALLOWED_CONFIRM_MODES = {"real_with_fallback", "real", "simulated"}
 _ALLOWED_CONTEXT_MODES = {"live", "offline"}

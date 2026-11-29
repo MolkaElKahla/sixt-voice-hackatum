@@ -6,6 +6,8 @@ The iOS app does speech-to-text and text-to-speech and talks to this service.
 - **For the iOS developer:** [docs/API.md](docs/API.md) · [docs/IOS_INTEGRATION.md](docs/IOS_INTEGRATION.md) · [docs/schemas/](docs/schemas/)
 - **Architecture:** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 
+For the browser voice demo, set `ELEVENLABS_API_KEY` in the backend `.env` to enable ElevenLabs; `ELEVENLABS_VOICE_ID` and `ELEVENLABS_TTS_MODEL` default to the demo voice/model. ElevenLabs is the only voice (no Edge or browser-voice fallback); without the key the assistant is silent and the server logs an error. The product is the web demo.
+
 ## Run
 
 Windows PowerShell (from `sixt-voice-backend`):
