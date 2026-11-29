@@ -820,7 +820,7 @@ function when(iso) {
   if (!iso) return "";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleString(undefined, {
+  return d.toLocaleString({ en: "en-GB", de: "de-DE", fr: "fr-FR" }[conversationLanguage] || "en-GB", {
     weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
   });
 }

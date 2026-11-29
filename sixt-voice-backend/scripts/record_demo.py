@@ -27,6 +27,7 @@ from pathlib import Path
 import httpx
 import websockets
 
+sys.stdout.reconfigure(encoding="utf-8")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from browser_e2e import CHROMES, INSTRUMENT, CDP, idle, spoken_in  # noqa: E402
 
@@ -36,7 +37,8 @@ W, H = 1920, 1080
 JOURNEY = {
     "plans": "I'm going to Italy next weekend with my boyfriend and my dog. I only drive BMW, something comfortable.",
     "pickup": "Munich Airport, Friday the 4th of December at 10 in the morning, back on Sunday the 6th at 6 in the evening. We're driving to Florence.",
-    "choose": "The convertible sounds great. Let's take it, with cross-border and unlimited kilometres.",
+    "pick": "Let's go with the BMW 520 Touring.",
+    "choose": "Oh, the convertible sounds lovely actually. Let's take that one, with cross-border and unlimited kilometres.",
 }
 
 TITLES = {
@@ -180,6 +182,9 @@ async def journey(cdp: CDP, base: str, out: Path, rec: Recorder, pace: float) ->
     await asyncio.sleep(1.0)
 
     await chapter(cdp, "choose")
+    await say(cdp, "pick", JOURNEY["pick"], pace, log)
+    await asyncio.sleep(1.2)
+    await shot(cdp, out / "convertible-suggestion.png")
     await say(cdp, "choose", JOURNEY["choose"], pace, log)
     await cdp.until("!!bookingSummary", 90)
     await asyncio.sleep(2.0)

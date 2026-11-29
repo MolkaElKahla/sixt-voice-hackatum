@@ -815,8 +815,8 @@ class VoiceSession:
         async def speak(text: str, kind: str = "sentence", **extra) -> None:
             nonlocal seq, last_spoken, real_spoken, answered, fillers
             if kind == "filler":
-                if fillers >= 2:
-                    return  # one or two short bridges per turn, never a stream of "one moment"s
+                if fillers >= 2 or (fillers >= 1 and time.perf_counter() - last_spoken < 6.0):
+                    return  # one short bridge per turn; a second only after a really long silence
                 fillers += 1
             if kind == "sentence":
                 if is_repeat(text, self._said_recent):

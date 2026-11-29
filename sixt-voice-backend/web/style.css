@@ -1104,3 +1104,47 @@ body[data-phase="error"] .voice-control-dock #orb { filter:saturate(.55); }
 
 /* voice pipeline: interim transcript is not sent yet */
 .you.interim { opacity: .55; }
+
+/* ===== Concierge layer: compact conversation, proactive moments, decision state ===== */
+/* Once the conversation starts the hero steps back so the vehicles and the trip brief come into view. */
+body[data-chat="on"] .stage { min-height: 0; padding-bottom: 26px; }
+body[data-chat="on"] .hero-copy { display: none; }
+body[data-chat="on"] .voice { position: relative; top: auto; height: 132px; margin: 6px 0 0; }
+body[data-chat="on"] .voice-instruction { display: none; }
+body[data-chat="on"] .stage::after { display: none; }
+.stage, .hero-copy, .voice { transition: min-height .5s var(--ease-out, ease), height .5s var(--ease-out, ease); }
+.stage-footer .privacy-note { display: none; } /* the dock states VOICE ON/OFF; the note sat under it */
+body[data-decision="on"][data-phase="listening"] .voice-state::before,
+body[data-decision="on"][data-phase="asleep"] .voice-state::before { content: "Your call \00b7  "; color: #ffd0b5; }
+
+/* A proactive message from the concierge. One card, one clear decision, nothing changes without a yes. */
+.moment {
+  position: fixed; z-index: 90; top: 84px; right: 28px; width: min(400px, calc(100vw - 32px));
+  padding: 18px 20px 16px; border-radius: 20px; color: #f4f1f4;
+  background: linear-gradient(150deg, rgba(34, 31, 31, .96), rgba(14, 14, 17, .97));
+  border: 1px solid rgba(255, 112, 47, .38);
+  box-shadow: 0 28px 80px rgba(0, 0, 0, .6), 0 0 0 1px rgba(255, 255, 255, .04) inset, 0 0 60px rgba(255, 95, 0, .12);
+  backdrop-filter: blur(22px); -webkit-backdrop-filter: blur(22px);
+  animation: moment-in .55s cubic-bezier(.2, .9, .25, 1) both; transition: opacity .3s, transform .3s;
+}
+.moment.out { opacity: 0; transform: translateY(-8px) scale(.98); pointer-events: none; }
+.moment-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font: 700 14px Manrope, sans-serif; letter-spacing: -.01em; }
+.moment-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--orange); box-shadow: 0 0 14px rgba(255, 95, 0, .9); }
+.moment-sim { font: 700 9px Manrope, sans-serif; letter-spacing: .12em; text-transform: uppercase; color: #ffc29f;
+  border: 1px solid rgba(255, 153, 93, .4); border-radius: 999px; padding: 4px 8px; }
+.moment-x { margin-left: auto; width: 26px; height: 26px; border: 0; border-radius: 50%; background: rgba(255, 255, 255, .06);
+  color: #bdb8bd; font-size: 16px; cursor: pointer; }
+.moment-x:hover { background: rgba(255, 255, 255, .12); color: #fff; }
+.moment p { margin: 10px 0 14px; color: #cfcad0; font-size: 14px; line-height: 1.55; }
+.moment-actions { display: flex; gap: 10px; flex-wrap: wrap; }
+.moment-actions button, .moment-actions a {
+  appearance: none; border: 0; cursor: pointer; text-decoration: none; padding: 11px 16px; border-radius: 999px;
+  font: 700 13px Manrope, sans-serif; letter-spacing: -.005em; transition: transform .2s, filter .2s;
+}
+.moment-yes { background: linear-gradient(180deg, var(--orange-hi), var(--orange)); color: #fff; box-shadow: 0 8px 22px rgba(255, 95, 0, .35); }
+.moment-no { background: rgba(255, 255, 255, .07); color: #e8e4e8; border: 1px solid rgba(255, 255, 255, .12) !important; }
+.moment-actions button:hover, .moment-actions a:hover { transform: translateY(-1px); filter: brightness(1.08); }
+.moment small { display: block; margin-top: 11px; color: #8f8a91; font-size: 11px; }
+@keyframes moment-in { from { opacity: 0; transform: translateY(-14px) scale(.97); } to { opacity: 1; transform: none; } }
+@media (max-width: 600px) { .moment { top: auto; bottom: 108px; right: 16px; left: 16px; width: auto; } }
+@media (prefers-reduced-motion: reduce) { .moment { animation: none; } }

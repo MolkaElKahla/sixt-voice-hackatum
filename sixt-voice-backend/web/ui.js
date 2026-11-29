@@ -45,7 +45,8 @@
   }
   window.sixtCarImg = carImg; // reusable by app.js / trip.html
 
-  const money = (n, cur = "EUR") => new Intl.NumberFormat(undefined, { style: "currency", currency: cur, minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(n));
+  const uiLocale = () => ({ en: "en-GB", de: "de-DE", fr: "fr-FR" }[localStorage.getItem("sixt-language")] || "en-GB");
+  const money = (n, cur = "EUR") => new Intl.NumberFormat(uiLocale(), { style: "currency", currency: cur, minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(n));
   const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
   function ensureSelectedScene() {
@@ -534,10 +535,72 @@
     }
   }
 
+  // ---------- Concierge moments: proactive messages (flight delay, arrival...) with explicit consent buttons ----------
+  const pad = (n) => String(n).padStart(2, "0");
+  const hhmm = (iso) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? "" : `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+  function submitAsCustomer(text) {
+    const input = document.getElementById("utterance");
+    const form = document.getElementById("composer");
+    if (!input || !form) return;
+    input.value = text;
+    form.requestSubmit();
+  }
+  function dismissMoment() {
+    const el = document.getElementById("moment");
+    if (!el) return;
+    el.classList.add("out");
+    setTimeout(() => el.remove(), 320);
+  }
+  function showMoment(ev) {
+    document.getElementById("moment")?.remove();
+    const el = document.createElement("aside");
+    el.id = "moment";
+    el.className = "moment";
+    el.setAttribute("role", "status");
+    const simulated = ev.simulated || ev.data?.simulated;
+    const move = (ev.actions || []).find((a) => a.id === "shift_pickup" && a.pickup_at);
+    const buttons = [];
+    if (move) {
+      buttons.push(`<button type="button" class="moment-yes" data-say="Yes, please move my pickup to ${esc(hhmm(move.pickup_at))}.">Yes, move pickup to ${esc(hhmm(move.pickup_at))}</button>`);
+      buttons.push(`<button type="button" class="moment-no" data-say="No, keep my pickup time as it is.">Keep it</button>`);
+    } else if (ev.kind === "pickup_guidance") {
+      buttons.push(`<a class="moment-yes" href="/trip#find">Find my car</a>`);
+    }
+    el.innerHTML = `
+      <div class="moment-head"><span class="moment-dot"></span><b>${esc(ev.title || "Update from your concierge")}</b>
+        ${simulated ? '<span class="moment-sim">Simulated demo data</span>' : ""}
+        <button type="button" class="moment-x" aria-label="Dismiss">×</button></div>
+      <p>${esc(ev.body || ev.speak || "")}</p>
+      ${buttons.length ? `<div class="moment-actions">${buttons.join("")}</div>` : ""}
+      ${move ? '<small>Your booking only changes if you say yes.</small>' : ""}`;
+    el.addEventListener("click", (e) => {
+      const b = e.target.closest("button");
+      if (!b) return;
+      if (b.classList.contains("moment-x")) return dismissMoment();
+      if (b.dataset.say) { submitAsCustomer(b.dataset.say); dismissMoment(); }
+    });
+    document.body.append(el);
+  }
+
+  document.getElementById("composer")?.addEventListener("submit", dismissMoment, true);
+  let scrolledToCars = false;
   const base = window.onEvent;
   window.onEvent = function (ev) {
     try {
       inspect(ev);
+      if (["turn_started", "offers", "draft", "trip", "speech"].includes(ev.type) && ev.type !== "ready") document.body.dataset.chat = "on";
+      if (ev.type === "reset" || (ev.type === "ready" && !(ev.trip?.pickup_location || ev.trip?.destination || ev.draft?.pickup_location))) {
+        delete document.body.dataset.chat;
+        scrolledToCars = false;
+        document.getElementById("moment")?.remove();
+      }
+      if (ev.type === "notification") showMoment(ev);
+      if (ev.type === "turn_started") delete document.body.dataset.decision;
+      if (ev.type === "offers" && (ev.offers || []).length && !scrolledToCars) {
+        scrolledToCars = true;
+        setTimeout(() => carsWrap.scrollIntoView({ behavior: "smooth", block: "start" }), 700);
+      }
+      if (ev.type === "booking_summary" || (ev.type === "offers" && (ev.offers || []).length)) document.body.dataset.decision = "on";
       if ((ev.type === "trip" || ev.type === "ready") && ev.trip) lastTrip = ev.trip;
       const tripView = ev.trip || ev.draft || null;
       if (tripView?.selected_offer) renderSelectedVehicle(tripView.selected_offer);

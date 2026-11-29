@@ -715,8 +715,17 @@ def unclear_date_hint(user_texts: list[str], today: date) -> Optional[str]:
     c = date_cues(" ".join(user_texts[-6:]), today)
     if not c.ambiguous or c.resolved or c.days_of_month:
         return None
-    cands = sorted(x for x in c.candidates if x >= today)[:2]
-    opts = " or ".join(f"{x:%a %d %b}" for x in cands) if cands else "which exact day"
+    cue = c.ambiguous[0].lower()
+    cands = sorted(x for x in c.candidates if x > today or (x == today and not cue.startswith(("next", "nachst", "naechst", "prochain"))))
+    # Offer date RANGES (a weekend is Fri-Mon), never single odd days such as "Sun 29 Nov or Mon 30 Nov".
+    runs: list[list[date]] = []
+    for x in cands:
+        if runs and (x - runs[-1][-1]).days == 1:
+            runs[-1].append(x)
+        else:
+            runs.append([x])
+    runs = [r for r in runs if len(r) > 1 or r[0].weekday() != 0][:2] or runs[:2]
+    opts = " or ".join(f"{r[0]:%a %d %b}" + (f" to {r[-1]:%a %d %b}" if len(r) > 1 else "") for r in runs)         if runs else "which exact day"
     return f"customer said '{c.ambiguous[0]}': {opts}? Ask which exact date before anything else."
 
 
