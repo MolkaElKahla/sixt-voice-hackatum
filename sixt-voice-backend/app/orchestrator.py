@@ -61,6 +61,8 @@ from .speech import (
     is_question,
     normalize_language,
     opener_messages,
+    UNBACKED_CLAIM_FIX,
+    claims_vehicle_change,
     is_echo,
     opener_wanted,
     question_opener,
@@ -806,6 +808,7 @@ class VoiceSession:
         fillers = 0
         asked = [False]       # a question has been spoken this turn: ask at most ONE per turn
         mute_step = [False]   # this step follows only bookkeeping tools after a question: nothing new to say
+        claim_fixed = [False]  # the honest correction after an unbacked vehicle claim was spoken (once per turn)
         asked_in_step = [False]  # a question was spoken in this step: it is the last thing said in it
         prev_tools: set = set()
         prev_news = [False]   # the previous step's tools produced something new to tell (offers, a quote...)
@@ -834,6 +837,12 @@ class VoiceSession:
                     words = {w for w in grounding.tokens(text) if len(w) >= 3}
                     if "?" not in text and len(words) >= 4 and len(words & turn_words) / len(words) >= 0.75:
                         return await drop("recap", text)  # restates what this turn already said
+                    if claims_vehicle_change(text) and not any(t["name"] == "select_vehicle" for t in metrics["tools"]):
+                        await drop("unbacked_claim", text)  # said it switched/held a car without select_vehicle running
+                        if not claim_fixed[0]:
+                            claim_fixed[0] = True
+                            await speak(UNBACKED_CLAIM_FIX.get(language, UNBACKED_CLAIM_FIX["en"]), kind="sentence", opener=True)
+                        return
                     if not self.trip.selected_offer and is_echo(text, user_text.split("\n[speech")[0]):
                         return await drop("echo", text)  # lists back what the customer just said: add something instead
                     slot = grounding.known_slot_question(text, self.trip)

@@ -347,3 +347,33 @@ def test_the_model_has_no_confirm_or_cancel_tool_and_confirm_needs_the_final_sum
         res = await s.confirm()
         assert "error" in res and s.trip.status != "confirmed"
     run(go())
+
+
+# --------------------------------------------------------------------------- honesty about actions
+def test_claim_detector():
+    from app.speech import claims_vehicle_change as c
+
+    assert c("Lovely choice. I've switched the draft to the convertible.")
+    assert c("All set, I’ve held the BMW 520 Touring for you.")
+    assert c("I switched you to the BMW 2 Series.")
+    assert not c("The convertible is 13 euros more.") and not c("Want me to hold the Touring?")
+
+
+def test_a_vehicle_switch_claimed_without_select_vehicle_is_never_spoken():
+    class Liar(ScriptedLLM):
+        async def stream(self, messages, tools, model=None):
+            if "convertible" in messages[-1].get("content", "") and messages[-1].get("role") == "user":
+                yield LLMEvent("text", text="Lovely choice. I've switched the draft to the convertible. ")
+                return
+            async for ev in super().stream(messages, tools):
+                yield ev
+
+    async def go():
+        s, ev = make_session(llm=Liar(0.0))
+        await say(s, ev, DEMO_1)
+        await say(s, ev, DEMO_2)
+        said = await say(s, ev, "Let's take the convertible")
+        assert not any("switched the draft" in x for x in said)
+        assert any("haven't changed the car yet" in x for x in said)   # the truth instead
+        assert any(e["type"] == "guard" and e.get("guard") == "unbacked_claim" for e in ev)
+    run(go())

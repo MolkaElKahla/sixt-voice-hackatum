@@ -214,6 +214,22 @@ def is_echo(sentence: str, user_text: str) -> bool:
     return len(s & _content_stems(user_text)) / len(s) >= 0.6
 
 
+_VEHICLE_CLAIM = re.compile(
+    r"\b(i['’]?ve|i have|i just|ich habe|j['’]ai)\s+(switched|swapped|changed|held|reserved|selected|"
+    r"gewechselt|reserviert|ausgewählt|changé|réservé|sélectionné)\b"
+    r"|\b(switched|swapped|upgraded)\s+(you|the draft|your booking|to the)\b", re.I)
+UNBACKED_CLAIM_FIX = {
+    "en": "Quick correction: I haven't changed the car yet. Tell me which one you'd like and I'll switch it.",
+    "de": "Kurze Korrektur: Ich habe das Fahrzeug noch nicht gewechselt. Sagen Sie mir, welches Sie möchten, dann wechsle ich.",
+    "fr": "Petite correction : je n'ai pas encore changé de voiture. Dites-moi laquelle vous voulez et je fais le changement.",
+}
+
+
+def claims_vehicle_change(sentence: str) -> bool:
+    """A sentence that says the car was switched/held/reserved. It may only be spoken if a vehicle was really selected."""
+    return bool(_VEHICLE_CLAIM.search(sentence or ""))
+
+
 def question_opener(language: str, turn_no: int = 0) -> str:
     pool = QUESTION_OPENER_POOL.get(normalize_language(language)) or QUESTION_OPENER_POOL["en"]
     return pool[turn_no % len(pool)]
