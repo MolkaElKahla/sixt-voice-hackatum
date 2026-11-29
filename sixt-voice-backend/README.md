@@ -68,7 +68,7 @@ Start the server live, or use `cli.py`. In the CLI, `/advance <moment>` jumps th
 3. *"Take the BMW, add cross-border and unlimited kilometres."*
    - A real SIXT booking draft and the real final summary: exact total, price lines, terms, pay at pickup.
 4. **Tap Confirm (or `/confirm`):** the real `ConfirmBooking` runs, falling back to a reservation flagged as simulated.
-5. **Proactive travel companion:** show one relevant weather/traffic reminder, then demonstrate branch directions, AR parking arrival, the simulated digital key and the return summary. See [`../demo-assets/DEMO_SCRIPT.md`](../demo-assets/DEMO_SCRIPT.md) for the shortened presenter flow..
+5. **Proactive travel companion:** show one relevant weather/traffic reminder, then demonstrate branch directions, AR parking arrival, the simulated digital key and the return summary. See [`../demo-assets/DEMO_SCRIPT.md`](../demo-assets/DEMO_SCRIPT.md) for the shortened presenter flow.
 
 ## What's real and what's simulated
 `GET /health` reports this at runtime.
