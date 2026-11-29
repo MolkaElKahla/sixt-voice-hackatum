@@ -631,6 +631,19 @@
     complete("loc");
     renderFind();
     say(`${branch().title} is about ${Math.round(route.km)} kilometres away, roughly ${Math.round(route.min)} minutes by car.`);
+    autoStartAR();
+  }
+  // Route and parking assignment are shown for a moment, then the orange AR arrow starts guiding on its own:
+  // no extra "Next" tap. The button stays as a manual fallback and a replay.
+  let arAuto = 0;
+  function autoStartAR() {
+    if (state.ar || !assign()) return;
+    const mine = ++arAuto;
+    setTimeout(() => {
+      const view = document.querySelector(".view.on");
+      if (mine !== arAuto || state.ar || !view || view.id !== "v-find" || $q("#ar").classList.contains("on")) return;
+      openAR();
+    }, 5200);
   }
   function mapSVG(coords) {
     const W = 640, H = 400;
@@ -859,11 +872,15 @@
     sec.id = "v-done";
     $q(".wrap").append(sec);
   }
+  function thanks() {
+    const place = String(D.destination || "").split(",")[0].trim();
+    return `Thank you for letting me look after your trip${place ? " to " + place : ""}. I hope it was every bit as good as you were looking forward to. The car is back, everything is closed out, and I'll be here whenever you need me next.`;
+  }
   function renderDone() {
     const sec = $q("#v-done");
     sec.innerHTML = `<div class="jx-done-hero"><div class="jx-confetti" id="jxConf"></div><div class="tick">✓</div><h1>Journey complete.</h1>
       <p class="lead" style="margin:0 auto">${esc(vehicleName())} · ${esc(D.pickup_location || "")} → ${esc(D.destination || "")}</p>
-      <div class="jx-quote">“That's everything. Your return plan is complete and your demo journey is closed. Hope you had a brilliant trip. See you next time!”</div></div>
+      <div class="jx-quote">“${esc(thanks())}”</div></div>
       <div class="jx-done-grid"><div class="jx-stat"><small>Reservation</small><b style="font-size:20px">${esc(reservationId())}</b></div>
         <div class="jx-stat"><small>Distance driven</small><b>1,372 km</b></div>
         <div class="jx-stat"><small>Vehicle</small><b>${esc(vehicleName())}</b></div>
@@ -882,7 +899,7 @@
         conf.append(el);
       }
     }
-    if (!sec.dataset.said) { sec.dataset.said = "1"; say("That's everything. Your return plan is complete and your demo journey is closed. Hope you had a brilliant trip. See you next time!"); }
+    if (!sec.dataset.said) { sec.dataset.said = "1"; say(thanks()); }
   }
   function resetJourney() {
     localStorage.removeItem(progressKey);

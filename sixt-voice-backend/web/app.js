@@ -79,10 +79,27 @@ let currentAudio = null;
 // Voice engine, chosen by the server (/voice/config): "browser" = the browser's own speech recognition and
 // synthesis (default, no keys); "live" = OpenAI GPT-Live over WebRTC with the SIXT orchestrator as its backend.
 let voiceEngine = "browser";
-const voiceReady = fetch("/voice/config")
+// ttsProvider: "browser" = speechSynthesis; anything else = the server synthesises each sentence (POST /v1/tts) with a
+// neural voice and the page plays the audio. Ignored when the engine is "live" (OpenAI speaks over WebRTC itself).
+let ttsProvider = "browser";
+const voiceReady = fetch("/v1/voice/config")
   .then((r) => (r.ok ? r.json() : null))
-  .then((cfg) => { if (cfg && cfg.engine) voiceEngine = cfg.engine; })
+  .then((cfg) => {
+    if (!cfg) return;
+    if (cfg.engine) voiceEngine = cfg.engine;
+    if (cfg.tts && cfg.tts.provider) ttsProvider = cfg.tts.provider;
+  })
   .catch(() => {});
+const serverTts = () => voiceEngine !== "live" && ttsProvider !== "browser";
+
+// One request per sentence, started as soon as the sentence arrives so the next one is ready when the last ends.
+function fetchSentenceAudio(text, lang) {
+  return fetch("/v1/tts", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text, language: lang }),
+  }).then((r) => (r.ok ? r.blob() : null)).catch(() => null);
+}
 let awaitingListen = false;
 let lastPartial = "";
 let lastFinalTranscript = "";
@@ -712,6 +729,19 @@ async function startMic() {
   }
 }
 
+// Browsers list every installed voice and the first match is usually the worst (an old desktop voice that reads like a
+// screen reader). Prefer neural / "natural" / online voices, then well-known good ones, female first for the concierge.
+const VOICE_QUALITY = [/natural/i, /neural/i, /online/i, /\bsonia\b|\bava\b|\bjenny\b|\baria\b|\bemma\b|\bvivienne\b|\bseraphina\b|\bamala\b|\bdenise\b/i,
+  /google/i, /samantha|ava|allison|karen|moira|anna|amelie|am\u00e9lie|audrey|marie|petra|katja|hedda/i];
+function voiceScore(v) {
+  let score = 0;
+  VOICE_QUALITY.forEach((rx, i) => { if (rx.test(v.name)) score += (VOICE_QUALITY.length - i) * 10; });
+  if (/microsoft (david|mark|zira|hazel|george|james|catherine|richard)\b(?!.*online)/i.test(v.name)) score -= 25; // legacy SAPI voices
+  if (/espeak|festival/i.test(v.name)) score -= 50;
+  if (!v.localService) score += 5; // online voices are the natural-sounding ones in Chrome/Edge
+  return score;
+}
+
 function pickVoice(language = conversationLanguage, locale = ttsLocale) {
   const voices = window.speechSynthesis.getVoices();
   const candidates = {
@@ -720,10 +750,15 @@ function pickVoice(language = conversationLanguage, locale = ttsLocale) {
     fr: ["fr-FR", "fr-CA"],
   }[language] || ["en-US"];
   const ordered = [locale, ...candidates].filter((v, i, all) => all.indexOf(v) === i);
-  voice = ordered.map((tag) => voices.find((v) => v.lang.toLowerCase() === tag.toLowerCase()))
-    .find(Boolean)
-    || voices.find((v) => v.lang.toLowerCase().startsWith(language + "-"))
-    || null;
+  for (const tag of ordered) {
+    const matches = voices.filter((v) => v.lang.toLowerCase().replace("_", "-") === tag.toLowerCase());
+    if (matches.length) {
+      voice = matches.sort((a, b) => voiceScore(b) - voiceScore(a))[0];
+      return;
+    }
+  }
+  const loose = voices.filter((v) => v.lang.toLowerCase().startsWith(language + "-"));
+  voice = loose.sort((a, b) => voiceScore(b) - voiceScore(a))[0] || null;
 }
 
 function appendCaption(text) {
@@ -742,7 +777,7 @@ function pump() {
     return;
   }
   const seq = expectedSeq;
-  const { text } = speechBuf.get(seq);
+  const { text, audio: pendingAudio, lang: sentenceLang } = speechBuf.get(seq);
   speechBuf.delete(seq);
   expectedSeq += 1;
   playing = true;
@@ -768,9 +803,11 @@ function pump() {
     guard = setTimeout(done, Math.min(8000, 300 + text.length * 55));
     return;
   }
+  const speakWithBrowserVoice = () => {
   const utter = new SpeechSynthesisUtterance(text);
   if (voice) { utter.voice = voice; utter.lang = voice.lang; } else utter.lang = ttsLocale;
   token.utter = utter;
+  clearTimeout(guard);
   guard = setTimeout(done, 2500 + text.length * 90); // Chrome sometimes never fires onend
   utter.onend = done;
   utter.onerror = done;
@@ -783,6 +820,27 @@ function pump() {
     tick();
   };
   window.speechSynthesis.speak(utter);
+  };
+
+  if (pendingAudio) {
+    // Server neural voice. The sentence is already being synthesised; if that fails for any reason the browser voice
+    // speaks this one sentence instead, so the assistant never goes silent.
+    guard = setTimeout(() => { if (!token.started) speakWithBrowserVoice(); }, 12000);
+    pendingAudio.then((blob) => {
+      if (finished || currentAudio !== token) return;
+      if (!blob || !blob.size) { clearTimeout(guard); return speakWithBrowserVoice(); }
+      const url = URL.createObjectURL(blob);
+      const el = new Audio(url);
+      token.audio = el;
+      const release = () => { try { URL.revokeObjectURL(url); } catch (_) {} };
+      el.onended = () => { release(); done(); };
+      el.onerror = () => { release(); if (!finished && currentAudio === token) { clearTimeout(guard); speakWithBrowserVoice(); } };
+      el.onplaying = () => { token.started = true; clearTimeout(guard); guard = setTimeout(done, 30000); meterPlayback(el, token); };
+      el.play().catch(() => { release(); if (!finished && currentAudio === token) { clearTimeout(guard); speakWithBrowserVoice(); } });
+    });
+    return;
+  }
+  speakWithBrowserVoice();
 }
 
 function enqueueSpeech(ev) {
@@ -794,7 +852,7 @@ function enqueueSpeech(ev) {
   }
   if (ev.seq < expectedSeq || speechBuf.has(ev.seq)) return; // already played or queued: never twice
   const lang = ev.conversation_language || conversationLanguage;
-  speechBuf.set(ev.seq, { text: ev.text, lang });
+  speechBuf.set(ev.seq, { text: ev.text, lang, audio: serverTts() && ev.kind !== "filler" ? fetchSentenceAudio(ev.text, lang) : null });
   pump();
 }
 
@@ -1207,7 +1265,7 @@ function renderDraft(d) {
     : "Confirm booking";
   if (confirmNote) {
     confirmNote.textContent = status === "confirmed"
-      ? "Confirmed by the booking service. Open My journey for check-in and pickup guidance."
+      ? "Confirmed by the booking service. Open My journey for the route to the branch and your car."
       : status === "awaiting_confirmation"
         ? "Review the rental total and options above. Your booking is not confirmed yet."
         : "No booking is created until you review and confirm.";

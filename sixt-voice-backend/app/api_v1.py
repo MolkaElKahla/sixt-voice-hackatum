@@ -14,10 +14,12 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from .journey import TRIGGERS
+from .tts import build_router as tts_router
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/v1", tags=["v1"])
+router.include_router(tts_router())  # POST /v1/tts, GET /v1/voice/config
 TERMINAL = {"turn_done", "interrupted"}
 STREAM_EVENT_TIMEOUT_S = 120.0
 QUEUE_MAX_SIZE = 256

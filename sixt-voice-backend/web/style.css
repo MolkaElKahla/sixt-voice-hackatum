@@ -1148,3 +1148,224 @@ body[data-decision="on"][data-phase="asleep"] .voice-state::before { content: "Y
 @keyframes moment-in { from { opacity: 0; transform: translateY(-14px) scale(.97); } to { opacity: 1; transform: none; } }
 @media (max-width: 600px) { .moment { top: auto; bottom: 108px; right: 16px; left: 16px; width: auto; } }
 @media (prefers-reduced-motion: reduce) { .moment { animation: none; } }
+
+
+/* ========================================================================
+   HEY SIXT — voice-first cinematic car stage
+   The trip brief remains fully functional, but opens only on demand.
+   ======================================================================== */
+body {
+  background: #050607;
+  overflow-x: hidden;
+}
+
+.car-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+  background: #050607;
+}
+.car-backdrop::before {
+  content: "";
+  position: absolute;
+  inset: -2%;
+  background-image: url("/static/hey-sixt-bmw-hero.png");
+  background-repeat: no-repeat;
+  background-size: cover;
+  background-position: 57% 48%;
+  opacity: .96;
+  transform: scale(1.015);
+  transition: filter .7s ease, opacity .7s ease;
+}
+.car-backdrop::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(90deg, rgba(5,6,8,.82) 0%, rgba(5,6,8,.62) 28%, rgba(5,6,8,.20) 63%, rgba(5,6,8,.30) 100%),
+    linear-gradient(180deg, rgba(5,6,8,.78) 0%, rgba(5,6,8,.12) 22%, rgba(5,6,8,.05) 62%, rgba(5,6,8,.78) 100%);
+}
+.headlight-glow {
+  position: absolute;
+  z-index: 2;
+  top: 42%;
+  width: 27%;
+  height: 22%;
+  opacity: .14;
+  filter: blur(22px);
+  mix-blend-mode: screen;
+  background: radial-gradient(ellipse at center, rgba(246,251,255,.78) 0%, rgba(224,238,255,.26) 42%, transparent 75%);
+  transition: opacity .5s ease, filter .5s ease, transform .5s ease;
+}
+.headlight-glow-left { left: 6%; }
+.headlight-glow-right { right: 6%; }
+body[data-phase="speaking"] .headlight-glow {
+  opacity: .82;
+  filter: blur(17px) brightness(1.2);
+  animation: headlight-speaking 1.05s ease-in-out infinite alternate;
+}
+body[data-phase="thinking"] .headlight-glow {
+  opacity: .28;
+  filter: blur(22px) brightness(1.06);
+}
+@keyframes headlight-speaking {
+  from { transform: scale(.985); opacity: .62; }
+  to { transform: scale(1.075); opacity: .94; }
+}
+
+.topbar, .experience-shell, .site-footer {
+  position: relative;
+  z-index: 3;
+}
+.aurora {
+  z-index: 1;
+  opacity: .24;
+  background:
+    radial-gradient(760px 420px at 48% 6%, rgba(255,95,0,.07), transparent 66%),
+    linear-gradient(180deg, rgba(7,7,9,.12), rgba(7,7,9,.02));
+}
+.grain { z-index: 2; opacity: .055; }
+
+.topbar {
+  width: min(1600px, 100%);
+  max-width: 1600px;
+  padding: 24px clamp(24px, 5vw, 76px) 0;
+}
+.trip-brief-toggle {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 36px;
+  padding: 8px 14px;
+  border: 1px solid rgba(255,255,255,.13);
+  border-radius: 999px;
+  background: rgba(12,12,14,.46);
+  color: #e9e6e5;
+  font: 600 11px "DM Sans", sans-serif;
+  letter-spacing: .035em;
+  cursor: pointer;
+  backdrop-filter: blur(12px);
+  transition: background .2s ease, border-color .2s ease, transform .2s ease;
+}
+.trip-brief-toggle:hover { background: rgba(255,255,255,.09); border-color: rgba(255,255,255,.25); transform: translateY(-1px); }
+.trip-brief-toggle-dot {
+  width: 7px; height: 7px; border-radius: 50%;
+  background: #77747b; box-shadow: 0 0 0 3px rgba(255,255,255,.045);
+}
+body[data-booking-state="quoted"] .trip-brief-toggle-dot,
+body[data-booking-state="awaiting_confirmation"] .trip-brief-toggle-dot { background: var(--orange-hi); box-shadow: 0 0 12px rgba(255,112,47,.75); }
+body[data-booking-state="confirmed"] .trip-brief-toggle-dot { background: var(--ok); box-shadow: 0 0 12px rgba(93,224,160,.6); }
+body[data-booking-state="awaiting_confirmation"] .trip-brief-toggle { border-color: rgba(255,112,47,.48); color: #ffd2bb; }
+
+.experience-shell {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  width: min(1600px, 100%);
+  max-width: 1600px;
+  padding: 48px clamp(24px, 5vw, 76px) 124px;
+  gap: 0;
+}
+.left { width: 100%; min-width: 0; gap: 28px; }
+.stage {
+  min-height: min(720px, calc(100svh - 160px));
+  padding: 30px clamp(18px, 4vw, 60px) 28px;
+  border: 1px solid rgba(255,255,255,.045);
+  border-radius: 28px;
+  background: linear-gradient(90deg, rgba(6,7,9,.58) 0%, rgba(6,7,9,.34) 43%, rgba(6,7,9,.06) 100%);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: 0 28px 90px rgba(0,0,0,.12), inset 0 1px 0 rgba(255,255,255,.025);
+}
+.stage::after { display: none; }
+.stage-topline { max-width: 1200px; }
+.hero-copy { margin-top: clamp(40px, 7vh, 78px); max-width: 650px; }
+.hero-copy h1 { font-size: clamp(48px, 7vw, 88px); }
+.hero-intro { max-width: 480px; color: rgba(234,232,232,.78); }
+.voice { max-width: 1100px; left: 50%; transform: translateX(-50%); top: 330px; }
+.voice-instruction { text-align: center; margin-top: 174px; color: rgba(225,221,221,.66); }
+.you, .caption, .hint, .activity-line { max-width: 760px; }
+#composer { max-width: 680px; margin-top: 24px; }
+.composer-field { background: rgba(7,8,10,.58); border-color: rgba(255,255,255,.18); backdrop-filter: blur(15px); }
+#utterance { font-size: 14px; }
+.stage-footer { max-width: 680px; }
+
+/* The old right-hand booking selection bar is now an optional slide-over brief. */
+.ticket-drawer[hidden], .trip-brief-backdrop[hidden] { display: none !important; }
+.trip-brief-backdrop {
+  position: fixed; inset: 0; z-index: 99;
+  background: rgba(0,0,0,.66);
+  backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+}
+.ticket-drawer {
+  position: fixed;
+  z-index: 100;
+  top: 18px; right: 18px; bottom: 18px;
+  width: min(440px, calc(100vw - 36px));
+  max-height: none;
+  overflow-y: auto;
+  padding: 24px 22px 20px;
+  border-radius: 24px;
+  background: linear-gradient(155deg, rgba(32,29,29,.97), rgba(9,10,12,.985));
+  border: 1px solid rgba(255,255,255,.14);
+  box-shadow: 0 35px 100px rgba(0,0,0,.7), inset 0 1px 0 rgba(255,255,255,.06);
+  animation: trip-brief-in .28s cubic-bezier(.2,.8,.2,1) both;
+}
+@keyframes trip-brief-in { from { opacity: 0; transform: translateX(18px) scale(.99); } to { opacity: 1; transform: none; } }
+.ticket-head-actions { display: flex; align-items: center; gap: 9px; }
+.ticket-close {
+  width: 32px; height: 32px; display: grid; place-items: center;
+  border: 1px solid rgba(255,255,255,.12); border-radius: 50%;
+  background: rgba(255,255,255,.045); color: #d7d2d5; font: 400 20px/1 "DM Sans", sans-serif;
+  cursor: pointer; transition: background .2s ease, color .2s ease;
+}
+.ticket-close:hover { background: rgba(255,255,255,.12); color: #fff; }
+body.trip-brief-open { overflow: hidden; }
+
+/* Keep the voice control out of the text composer and preserve easy microphone access. */
+.voice-control-dock {
+  left: auto;
+  right: clamp(18px, 4vw, 56px);
+  bottom: 22px;
+  transform: none;
+}
+.voice-control-dock:hover { transform: translateY(-1px); }
+.site-footer { width: min(1600px,100%); max-width: 1600px; padding: 0 clamp(24px,5vw,76px) 22px; }
+
+@media (max-width: 900px) {
+  .experience-shell { grid-template-columns: 1fr; padding: 28px 18px 118px; }
+  .stage { min-height: min(720px, calc(100svh - 130px)); padding: 23px 22px 24px; }
+  .topbar { padding: 18px 20px 0; flex-wrap: wrap; }
+  .tabs { margin-left: auto; }
+  .trip-brief-toggle { order: 3; }
+  .conn { order: 4; }
+  .car-backdrop::before { background-position: 56% center; }
+  .voice-control-dock { right: 16px; bottom: 14px; }
+  .site-footer { padding: 0 20px 20px; }
+}
+@media (max-width: 600px) {
+  .topbar { gap: 10px; }
+  .product-label, .topbar-divider { display: none; }
+  .tabs { margin-left: auto; }
+  .trip-brief-toggle { order: 4; }
+  .conn { order: 3; margin-left: 0; }
+  .experience-shell { padding: 20px 12px 112px; }
+  .stage { min-height: 700px; padding: 20px 17px 24px; border-radius: 22px; }
+  .hero-copy { margin-top: 42px; }
+  .hero-copy h1 { font-size: clamp(43px, 13vw, 64px); }
+  .voice { top: 325px; }
+  .voice-instruction { margin-top: 164px; font-size: 9px; }
+  #composer { margin-bottom: 88px; }
+  .voice-control-dock { left: 50%; right: auto; bottom: 10px; transform: translateX(-50%); }
+  .voice-control-dock:hover { transform: translateX(-50%) translateY(-1px); }
+  .ticket-drawer { top: 8px; right: 8px; bottom: 8px; width: calc(100vw - 16px); padding: 20px 17px; }
+  .site-footer { display: none; }
+  .headlight-glow { top: 46%; width: 38%; height: 17%; }
+  .headlight-glow-left { left: -1%; }
+  .headlight-glow-right { right: -1%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .headlight-glow, .ticket-drawer { animation: none !important; transition: none !important; }
+}

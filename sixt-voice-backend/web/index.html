@@ -4,14 +4,18 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#09090b" />
-  <meta name="description" content="A voice-first SIXT mobility experience. Plan, compare and manage your journey in one conversation." />
-  <title>SIXT — Mobility, in conversation</title>
+  <meta name="description" content="Hey SIXT is your personal mobility concierge. Plan your trip, choose your car and manage the journey in one natural conversation." />
+  <title>Hey SIXT — Your personal mobility concierge</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body data-phase="asleep" data-booking-state="collecting">
+  <div class="car-backdrop" aria-hidden="true">
+    <span class="headlight-glow headlight-glow-left"></span>
+    <span class="headlight-glow headlight-glow-right"></span>
+  </div>
   <div class="aurora" aria-hidden="true"></div>
   <div class="grain" aria-hidden="true"></div>
 
@@ -23,6 +27,9 @@
       <a class="tab on" href="/" aria-current="page">Discover</a>
       <a class="tab" href="/trip">My journey</a>
     </nav>
+    <button id="trip-brief-toggle" class="trip-brief-toggle" type="button" aria-expanded="false" aria-controls="trip-brief">
+      <span class="trip-brief-toggle-dot" aria-hidden="true"></span> <span id="trip-brief-label">Trip details</span>
+    </button>
     <p id="conn" class="conn" role="status" aria-live="polite">Connecting</p>
   </header>
 
@@ -105,13 +112,17 @@
       </section>
     </div>
 
-    <aside class="ticket glass" aria-live="polite" aria-labelledby="trip-title">
+    <div id="trip-brief-backdrop" class="trip-brief-backdrop" hidden></div>
+    <aside id="trip-brief" class="ticket ticket-drawer glass" role="dialog" aria-modal="true" aria-hidden="true" aria-live="polite" aria-labelledby="trip-title" hidden>
       <div class="ticket-top">
         <div>
           <p class="overline">YOUR LIVE TRIP BRIEF</p>
           <h2 id="trip-title">The details, together.</h2>
         </div>
-        <p id="pill" class="pill">Planning</p>
+        <div class="ticket-head-actions">
+          <p id="pill" class="pill">Planning</p>
+          <button id="ticket-close" class="ticket-close" type="button" aria-label="Close trip details">×</button>
+        </div>
       </div>
       <p class="ticket-intro">As you talk, your journey takes shape here. Nothing is booked until you confirm.</p>
       <div class="trip-progress" aria-label="Booking progress">
@@ -152,5 +163,6 @@
 
   <script src="/static/app.js"></script>
   <script src="/static/ui.js"></script>
+  <script src="/static/trip-brief.js"></script>
 </body>
 </html>

@@ -581,6 +581,8 @@ def filter_update(fields: dict, trip, ev: Evidence) -> tuple[dict, list[dict], d
         val = str(fields["vehicle_class"]).strip()
         rx = VEHICLE_CLASS.get(val.lower(), re.escape(val.lower()))
         v = check_keyword(f"a {val}", rx, ev)
+        if declines_class(ev.current, val):
+            v = Verdict(False, reason=f"the customer just said they do NOT want a {val}. Do not record it.")
         if take("vehicle_class", v) and protect("vehicle_class", val, trip.vehicle_class, v):
             accepted["vehicle_class"] = val
         else:
@@ -624,7 +626,7 @@ def filter_update(fields: dict, trip, ev: Evidence) -> tuple[dict, list[dict], d
             ok_brands = []
             for b in brands:
                 aliases = BRAND_ALIASES.get(b.lower(), [b.lower()])
-                v = check_keyword(f"brand {b}", "|".join(re.escape(fold(a)) for a in aliases), ev)
+                v = check_keyword(f"brand {b}", "|".join(re.escape(fold(a)) + "(?:s|es|en)?" for a in aliases), ev)  # "BMWs", "Audis"
                 if take("brands", v):
                     ok_brands.append(b)
             if ok_brands and protect("brands", [b.lower() for b in ok_brands],
@@ -769,6 +771,26 @@ _DEST_RX = re.compile(
 _TRANS_RX = re.compile(r"\b(automatic|automatik\w*|automatique|manual|manuell\w*|manuelle|schaltwagen|stick ?shift)\b", re.I)
 _NEG_RX = re.compile(r"\b(not|no|don't|dont|never|kein\w*|nicht|pas|non|ohne|sans|without)\b", re.I)
 _QWORD_RX = re.compile(r"^\s*(is|are|does|do|can|could|will|would|ist|sind|hat|haben|kann|est-ce|avez|est)\b", re.I)
+
+
+def declines_class(text: str, cls: str) -> bool:
+    """Does this message say the customer does NOT want that vehicle type ("I don't need a convertible")?"""
+    cls = (cls or "").strip().lower()
+    if not cls:
+        return False
+    rx = VEHICLE_CLASS.get(cls, re.escape(cls))
+    t = fold((text or "").split("\n[speech recognition")[0])
+    return bool(re.search(
+        rf"\b(?:no|not|don'?t need|do not need|dont need|without|forget|skip|never ?mind|drop|nein|kein\w*|nicht|pas de|sans)\b"
+        rf"[^.!?]{{0,30}}\b(?:{rx})\b", t))
+
+
+def declined_vehicle_class(text: str, trip) -> bool:
+    """The customer withdraws the vehicle type already on the trip ("actually, I don't need a convertible").
+
+    update_trip can replace a vehicle class but cannot clear one, so without this the search stayed limited to
+    convertibles after the customer said no to them."""
+    return declines_class(text, getattr(trip, "vehicle_class", None) or "")
 
 
 def explicit_facts(text: str, trip) -> dict:

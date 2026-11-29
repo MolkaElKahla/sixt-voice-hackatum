@@ -120,7 +120,7 @@ def test_prompt_remembers_what_was_said_and_what_was_declined():
                             recent_said=["The BMW 520 Touring looks best.", "Snow is forecast on the Brenner."])
     assert "ALREADY TOLD" in p and "The BMW 520 Touring looks best." in p and "Snow is forecast on the Brenner." in p
     assert "convertible_upgrade" in p
-    assert "Do not repeat a vehicle recommendation" in p
+    assert "Do not repeat a recommendation" in p and "never bring back anything declined" in p
     assert already_told_block([]) == "[] (nothing yet)"
     assert len(json.loads(already_told_block([f"s{i}" for i in range(20)]))) == 6
 
@@ -145,19 +145,102 @@ def test_recent_speech_flows_into_the_next_prompt():
 
 def test_persona_encourages_specific_trip_curiosity_without_interrogating():
     p = build_system_prompt(TripState(), DEFAULT_PROFILE, {}, "Europe/Berlin")
-    assert "Be curious about the trip, not just the booking fields" in p
-    assert "Ask only when the answer could meaningfully improve" in p
-    assert "Do not ask a question just to keep the conversation going" in p
-    assert "Do not ask more than one question in a single reply" in p
+    assert "Be a person first, an assistant second" in p
+    assert "Questions are for understanding, not for filling fields" in p
+    assert "At most ONE per reply" in p and "plenty of replies need none" in p
+    assert "do not demand them the moment someone says something personal" in p
+    assert "PACING:" in p
 
 
 def test_persona_forbids_stock_openers_recaps_pushiness_and_invented_facts():
     p = build_system_prompt(TripState(), DEFAULT_PROFILE, {}, "Europe/Berlin")
-    for must in ("Do NOT use stock acknowledgments", "Never recap their sentence", "No pressure, no urgency, no scarcity",
-                 "offer it once", "Never claim access to a calendar that was not shared",
-                 "simulated", "never make one up", "You never confirm or cancel a booking yourself",
-                 "ALSO call get_recommendations", "NEVER INVENT OR ASSUME booking facts"):
+    for must in ("do not lean on stock openers", "do not repeat their sentence back", "No pressure, no urgency, no scarcity",
+                 "once", "mention calendar events only if they were actually shared",
+                 "simulated", "Never invent availability, prices, bookings, route or weather results",
+                 "You never confirm or cancel a booking yourself",
+                 "ALSO call get_recommendations", "Never invent or assume a fact",
+                 "Do not call a business tool because someone said something personal",
+                 "Never ask for card numbers"):
         assert must in p, must
+
+
+def test_prompt_is_organised_in_the_nine_sections_without_old_micro_rules():
+    p = build_system_prompt(TripState(), DEFAULT_PROFILE, {}, "Europe/Berlin")
+    order = ["1. WHO YOU ARE", "2. HOW YOU TALK", "3. WHAT YOU REMEMBER", "4. BOOKING ACCURACY", "5. RECOMMENDATIONS",
+             "6. WHEN TO USE TOOLS", "7. CUSTOMER CONTROL", "8. LANGUAGE", "9. LOOKING AFTER THE JOURNEY"]
+    pos = [p.index(h) for h in order]
+    assert pos == sorted(pos)
+    assert "STRICT" not in p and p.count("NEVER") <= 1  # character first, not a wall of prohibitions
+
+
+def test_pacing_lets_a_chatty_customer_breathe_and_notices_a_run_of_booking_questions():
+    from app.prompt import asks_booking_detail, conversation_pacing
+
+    trip = TripState()
+    h = [{"role": "user", "content": "I'm going to Sicily with my boyfriend."}]
+    p = conversation_pacing(h, trip)
+    assert "telling you about their trip" in p and "do NOT ask for" in p     # chatty: no form question yet
+    h += [{"role": "assistant", "content": "Sicily, lovely. Where will you pick up the car?"},
+          {"role": "user", "content": "We want to explore the coast."}]
+    assert "you asked for a booking detail last time" in conversation_pacing(h, trip)
+    h += [{"role": "assistant", "content": "A coastal loop, nice. Which airport are you flying into?"},
+          {"role": "user", "content": "We love BMWs."}]
+    assert "your last 2 replies" in conversation_pacing(h, trip)
+    assert asks_booking_detail("Sounds like a plan. When do you want to leave?")
+    assert not asks_booking_detail("Do you prefer something sporty or comfortable?")
+    # after a few friendly exchanges with a good reply history, bridge naturally
+    calm = [{"role": "user", "content": "Sicily with my boyfriend"}, {"role": "assistant", "content": "Coast or inland?"},
+            {"role": "user", "content": "the coast"}, {"role": "assistant", "content": "A loop then, lovely."},
+            {"role": "user", "content": "we like BMWs"}, {"role": "assistant", "content": "Sporty or comfortable?"},
+            {"role": "user", "content": "comfortable"}, {"role": "assistant", "content": "Lovely, a relaxed cruiser then."},
+            {"role": "user", "content": "yes exactly"}]
+    assert "bridge to it naturally" in conversation_pacing(calm, TripState())
+    # a customer who asks for a rental is not held back
+    rent = [{"role": "user", "content": "I need a car for two people next weekend."}]
+    assert "asking for a car" in conversation_pacing(rent, TripState())
+    trip.pickup_location, trip.pickup_at, trip.dropoff_at = "Munich", "2026-12-04T10:00", "2026-12-06T18:00"
+    assert "known" in conversation_pacing(h, trip)
+
+
+def test_plural_brand_names_are_grounded():
+    from app.grounding import Evidence, filter_update
+
+    ev = Evidence(current="We both love BMWs and prefer automatic cars.", earlier=[])
+    accepted, rejected, _ = filter_update({"preferences": {"brands": ["BMW"]}}, TripState(), ev)
+    assert accepted["preferences"]["brands"] == ["BMW"] and not rejected
+    ev = Evidence(current="We love Audis", earlier=[])
+    accepted, _, _ = filter_update({"preferences": {"brands": ["Audi"]}}, TripState(), ev)
+    assert accepted["preferences"]["brands"] == ["Audi"]
+    ev = Evidence(current="We want a nice car", earlier=[])
+    accepted, rejected, _ = filter_update({"preferences": {"brands": ["BMW"]}}, TripState(), ev)
+    assert not accepted.get("preferences") and rejected  # still never invented
+
+
+def test_a_question_is_spoken_last_so_the_facts_after_it_are_not_thrown_away():
+    class QuestionFirst(ScriptedLLM):
+        async def stream(self, messages, tools, model=None):
+            yield LLMEvent("text", text="Which BMW do you mean? The X3 is the roomier one. The Cabrio is the fun one.")
+
+    async def go():
+        s, ev = make_session(llm=QuestionFirst(0.0))
+        said = await say(s, ev, "Actually, let's take the BMW instead.")
+        assert said[-1].endswith("?") and len(said) == 3, said
+        assert "X3" in said[0] and "Cabrio" in said[1]
+        assert not any(e["type"] == "guard" and e.get("guard") == "after_question" for e in ev)
+    run(go())
+
+
+def test_a_second_question_in_one_reply_is_still_dropped():
+    class TwoQuestions(ScriptedLLM):
+        async def stream(self, messages, tools, model=None):
+            yield LLMEvent("text", text="Coast or inland? And sporty or comfortable?")
+
+    async def go():
+        s, ev = make_session(llm=TwoQuestions(0.0))
+        said = await say(s, ev, "We are driving around Sicily.")
+        assert sum("?" in x for x in said) == 1
+        assert any(e["type"] == "guard" and e.get("guard") == "one_question" for e in ev)
+    run(go())
 
 
 def test_persona_keeps_the_language_contract():
@@ -196,10 +279,10 @@ def test_at_most_one_filler_per_turn_unless_there_is_a_long_silence():
 # --------------------------------------------------------------------------- GPT-Live layer
 def test_live_voice_has_a_persona_and_no_scripted_filler():
     t = live_instructions("en")
-    assert "personal SIXT mobility concierge" in t and "never scripted" in t
+    assert "VOICE of Hey SIXT" in t and "only author of what is said" in t
     assert "Say nothing at all before calling ask_sixt" in t
-    assert "Preserve any useful conversational reaction and follow-up question already present" in t
-    assert "Never confirm, pay or cancel" in t and "Never invent facts" in t
+    assert "exactly once" in t and "Keep every fact, number, name and price exactly as written" in t
+    assert "NEVER confirm, pay or cancel" in t
     assert NOTHING_TO_ADD in t
     assert "Okay." not in t
     assert "German" in live_instructions("de") and "French" in live_instructions("fr")
@@ -385,4 +468,22 @@ def test_a_vehicle_switch_claimed_without_select_vehicle_is_never_spoken():
         assert not any("switched the draft" in x for x in said)
         assert any("haven't changed the car yet" in x for x in said)   # the truth instead
         assert any(e["type"] == "guard" and e.get("guard") == "unbacked_claim" for e in ev)
+    run(go())
+
+
+def test_withdrawing_a_vehicle_type_clears_it_so_the_search_is_no_longer_limited_to_it():
+    from app.grounding import declined_vehicle_class
+
+    t = TripState()
+    t.vehicle_class = "Convertible"
+    assert declined_vehicle_class("Actually, I don't need a convertible.", t)
+    assert declined_vehicle_class("no cabrio please", t)
+    assert not declined_vehicle_class("I love convertibles", t) and not declined_vehicle_class("Let's take the BMW", t)
+
+    async def go():
+        s, ev = make_session()
+        s.trip.vehicle_class = "Convertible"
+        await say(s, ev, "Actually, I don't need a convertible, anything comfortable is fine.")
+        assert s.trip.vehicle_class is None
+        assert any(e["type"] == "guard" and e.get("guard") == "declined_vehicle_class" for e in ev)
     run(go())

@@ -29,3 +29,11 @@ def test_return_stage_is_a_simple_plan_not_an_inspection():
     assert "Return inspection" not in return_ui
     assert "Complete demo return" in return_ui
     assert "openInsp" not in return_ui
+
+
+def test_ar_starts_by_itself_and_the_journey_ends_with_a_personal_thank_you():
+    js = (ROOT / "web" / "journey.js").read_text(encoding="utf-8")
+    assert "function autoStartAR" in js and "autoStartAR();" in js         # no extra Next tap between route and AR
+    assert 'show("key"); // car found -> digital key, automatically' in js  # arrival opens the digital key
+    assert "Thank you for letting me look after your trip" in js            # personal, uses the destination
+    assert "online check-in" not in (ROOT / "app" / "orchestrator.py").read_text(encoding="utf-8").split("def localize_notification")[0].lower()

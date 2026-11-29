@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import time
 import uuid
@@ -20,6 +21,9 @@ from typing import AsyncIterator
 import httpx
 
 from .config import Config
+
+
+log = logging.getLogger("llm")
 
 
 @dataclass
@@ -50,6 +54,7 @@ class OpenAICompatLLM:
         self._no_temperature: set[str] = set()
         self._sent: deque[float] = deque()
         self._pace_lock = asyncio.Lock()
+        self.last_model: str | None = None  # the model that actually answered the latest request
 
     async def __aenter__(self) -> "OpenAICompatLLM":
         return self
@@ -104,9 +109,13 @@ class OpenAICompatLLM:
         specs = [primary] + [m for m in self.cfg.llm_fallback_models if m and m != primary]
         last_err: Exception | None = None
 
-        for spec in specs:
+        for n, spec in enumerate(specs):
             if not spec:
                 continue
+            if n:
+                # A fallback is a quality downgrade nobody asked for: never let it happen silently.
+                log.warning("LLM fallback: '%s' failed (%s); answering with '%s'", specs[n - 1], last_err, spec)
+            self.last_model = spec
             payload = self._payload(spec, messages, tools)
             started = False
             calls: dict[int, dict] = {}

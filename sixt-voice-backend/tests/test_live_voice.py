@@ -36,9 +36,77 @@ def test_session_body_matches_the_documented_shape(monkeypatch):
     assert "sk-test" not in json.dumps(body)  # the key is never part of what the browser could see
 
 
-def test_instructions_forbid_inventing_facts():
+def test_the_voice_adds_no_second_personality_and_delegates_everything():
     text = live_instructions("en")
-    assert "ask_sixt" in text and "Never invent" in text and "confirms in the app" in text
+    assert "ask_sixt" in text and "confirms in the app" in text
+    assert "Never answer from your own knowledge" in text
+    assert "greetings, thanks, feelings" in text           # nothing is answered by the voice itself
+    assert "exactly once" in text and "(nothing to add)" in text
+    assert "no acknowledgment, no filler" in text
+    assert "Absolutely" not in text                        # no competing stock phrases
+    assert "warm, confident, naturally expressive" in text  # the voice direction
+
+
+def test_delegate_and_voice_do_not_conflict():
+    body = live_voice.session_body("sdp", "en")
+    d = body["session"]["delegation"]["responses"]
+    assert d["tool_choice"] == "required" and d["parallel_tool_calls"] is False
+    assert "exactly once for each customer turn" in d["instructions"] and "verbatim" in d["instructions"]
+    assert "answer" not in d["instructions"].split("never summarise")[0].lower().replace("answer them yourself", "")
+    optional_off = live_voice.session_body("sdp", "en", optional=False)["session"]["delegation"]["responses"]
+    assert "parallel_tool_calls" not in optional_off
+
+
+def test_voice_is_chosen_from_the_environment_at_session_creation(monkeypatch):
+    monkeypatch.setenv("OPENAI_LIVE_VOICE", "cedar")
+    assert live_voice.session_body("sdp", "en")["session"]["audio"]["output"]["voice"] == "cedar"
+    monkeypatch.delenv("OPENAI_LIVE_VOICE")
+    assert live_voice.session_body("sdp", "en")["session"]["audio"]["output"]["voice"] == "marin"
+    monkeypatch.setenv("OPENAI_LIVE_VOICE_DIRECTION", "Whisper like a librarian.")
+    assert "Whisper like a librarian." in live_instructions("en")
+
+
+def test_exhausted_credits_send_the_page_to_the_fallback_voice_and_recover(monkeypatch):
+    monkeypatch.setenv("VOICE_ENGINE", "live")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setitem(live_voice._UNAVAILABLE, "until", 0.0)
+    assert voice_engine() == ("live", "")
+    live_voice.mark_live_unavailable('{"code":"credit_balance_exhausted","message":"You have no credits remaining"}')
+    engine, reason = voice_engine()
+    assert engine == "browser" and "no credits" in reason
+    monkeypatch.setitem(live_voice._UNAVAILABLE, "until", 0.0)  # TTL passed: Live is tried again
+    assert voice_engine()[0] == "live"
+
+
+def test_a_concurrent_second_delegated_call_does_not_produce_a_second_answer():
+    class WS:
+        def __init__(self):
+            self.sent = []
+
+        async def send(self, raw):
+            self.sent.append(json.loads(raw))
+
+    class Slow(FakeSession):
+        session_id = "s1"
+        conversation_language = "de"
+
+        async def start_turn(self, text):
+            await asyncio.sleep(0.05)
+            for fn in list(self.subs):
+                await fn({"type": "speech", "kind": "sentence", "text": "Das BMW 520 passt gut."})
+
+    async def go():
+        bridge, ws, sess = live_voice.LiveBridge(), WS(), Slow()
+        await asyncio.gather(bridge._answer(ws, sess, {"call_id": "a", "utterance": "ein BMW"}),
+                             bridge._answer(ws, sess, {"call_id": "b", "utterance": "ein BMW"}))
+        outs = {m["item"]["call_id"]: json.loads(m["item"]["output"])["text"]
+                for m in ws.sent if m["type"] == "response.item.create"}
+        assert sorted(outs.values()) == sorted(["Das BMW 520 passt gut.", "(nothing to add)"])
+        # empty utterance: localized, never English to a German customer
+        ws2, sess2 = WS(), Slow()
+        await bridge._answer(ws2, sess2, {"call_id": "c", "utterance": ""})
+        assert "Entschuldigung" in json.loads(ws2.sent[0]["item"]["output"])["text"]
+    asyncio.run(go())
 
 
 CALL = {"type": "function_call", "name": "ask_sixt", "call_id": "call_1", "arguments": json.dumps({"utterance": " a BMW "})}

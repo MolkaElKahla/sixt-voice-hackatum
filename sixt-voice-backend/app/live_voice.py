@@ -18,6 +18,7 @@ import asyncio
 import json
 import logging
 import os
+import time
 import uuid
 from typing import Any
 
@@ -30,15 +31,40 @@ TOOL_NAME = "ask_sixt"
 LANG_NAMES = {"en": "English", "de": "German", "fr": "French"}
 
 
+# Warm, human delivery. Spoken by the Live model; the WORDS always come from the SIXT orchestrator.
+DEFAULT_VOICE_DIRECTION = (
+    "Speak like a warm, confident, naturally expressive personal concierge. Relaxed conversational pacing, subtle "
+    "emotional variation, natural pauses, clear pronunciation, gentle enthusiasm when appropriate and reassurance when "
+    "needed. Avoid exaggerated acting, robotic cadence and repetitive customer-service delivery."
+)
+
+SUPPORTED_VOICES = ("marin", "cedar")  # documented OpenAI Realtime voices recommended for quality; others are passed through
+
+
 def live_settings() -> dict:
     return {
         "api_key": os.getenv("OPENAI_API_KEY", "").strip(),
         "model": os.getenv("OPENAI_LIVE_MODEL", "gpt-live-1.1").strip(),
-        "voice": os.getenv("OPENAI_LIVE_VOICE", "marin").strip(),
+        # Chosen when the session is created; a Live voice cannot change halfway through a session.
+        "voice": (os.getenv("OPENAI_LIVE_VOICE", "marin") or "marin").strip(),
+        "voice_direction": (os.getenv("OPENAI_LIVE_VOICE_DIRECTION") or DEFAULT_VOICE_DIRECTION).strip(),
         # the Responses model GPT-Live uses to decide *when/how* to call ask_sixt (our own logic runs in SIXT)
         "delegate_model": os.getenv("OPENAI_LIVE_DELEGATE_MODEL", "gpt-5.6-luna").strip(),
         "base": os.getenv("OPENAI_BASE_URL", API_BASE).strip().rstrip("/"),
     }
+
+
+# Live is a paid service. When it is rejected (no credits, bad key) every attempt would fail and the page would fall
+# back to the browser voice after a delay. Remember the failure for a while so /v1/voice/config tells the page to
+# use the fallback voice straight away, and retry later (credits get topped up).
+_UNAVAILABLE: dict = {"until": 0.0, "reason": ""}
+_NO_CREDIT = ("credit", "quota", "billing", "insufficient")
+
+
+def mark_live_unavailable(reason: str) -> None:
+    low = (reason or "").lower()
+    ttl = 600 if any(k in low for k in _NO_CREDIT) else 60
+    _UNAVAILABLE.update(until=time.time() + ttl, reason=("OpenAI account has no credits" if ttl == 600 else (reason or "")[:120]))
 
 
 def voice_engine() -> tuple[str, str]:
@@ -48,66 +74,87 @@ def voice_engine() -> tuple[str, str]:
         return "browser", "VOICE_ENGINE is not 'live'"
     if not live_settings()["api_key"]:
         return "browser", "OPENAI_API_KEY is not set"
+    if _UNAVAILABLE["until"] > time.time():
+        return "browser", f"OpenAI Live is unavailable: {_UNAVAILABLE['reason']}"
     return "live", ""
 
 
 NOTHING_TO_ADD = "(nothing to add)"
+LOCALIZED_MISSED = {
+    "en": "Sorry, I missed that. Could you say it again?",
+    "de": "Entschuldigung, das habe ich nicht verstanden. Könnten Sie es bitte wiederholen?",
+    "fr": "Désolé, je n'ai pas compris. Pourriez-vous répéter ?",
+}
+LOCALIZED_SNAG = {
+    "en": "Sorry, I hit a snag on my side. Could you say that once more?",
+    "de": "Entschuldigung, bei mir ist etwas schiefgelaufen. Könnten Sie das bitte noch einmal sagen?",
+    "fr": "Désolé, j'ai eu un souci de mon côté. Pourriez-vous répéter ?",
+}
 
 
 def live_instructions(language: str) -> str:
+    """The voice's whole job. ONE personality exists (the SIXT orchestrator); the voice only listens, hands every
+    customer turn to it, and speaks what comes back. Nothing here may compete with the orchestrator's answer."""
     lang = LANG_NAMES.get(language, "English")
+    s = live_settings()
     return (
-        "You are the voice of a personal SIXT mobility concierge: someone warm, quick and very good at their job, "
-        "like a friend who happens to know everything about cars, roads and travel. You sound like a real person on the "
-        f"phone: relaxed, natural pace, contractions, a smile in your voice, never scripted. Speak {lang} unless the "
-        "customer clearly switches language; then follow them and keep it.\n"
-        "You do NOT know trips, cars, prices, availability, weather or bookings yourself, and you never guess. "
-        f"For anything the customer says about their trip, a car, extras, insurance, a price, a booking, a change, "
-        f"a flight, the route, documents or the pickup, call {TOOL_NAME} with the customer's words (keep every detail: "
-        "places, dates, numbers, names). Never invent facts.\n"
-        f"Say nothing at all before calling {TOOL_NAME}: no 'let me check', no 'one moment', no acknowledgment. "
-        f"When {TOOL_NAME} returns text, treat it as your complete answer and deliver its meaning faithfully in a natural voice, "
-        "in the language it is written in. Preserve any useful conversational reaction and follow-up question already present. "
-        "Do not preface it, paraphrase it into a second answer, expand it with another question, or repeat its final sentence. "
-        "Keep every fact, number and price exactly as written. Add no facts, no introduction ('the system says'), no "
-        f"stock phrases such as 'Absolutely', 'Perfect', 'Great' or 'Of course'. If it "
-        f"says {NOTHING_TO_ADD}, stay silent.\n"
-        "Only for a plain greeting or thanks you may answer yourself, in one short, fresh sentence (never a scripted "
-        "'How can I help you today?'). If the customer interrupts, stop at once and listen. Never confirm, pay or "
-        "cancel a booking yourself; the customer confirms in the app."
+        f"You are the VOICE of Hey SIXT, a personal mobility concierge. You do not think about trips, cars, prices, "
+        f"weather, availability or bookings yourself: the SIXT assistant behind you does, and it is the only author of "
+        f"what is said. Speak {lang} unless the customer clearly switches language; then follow them and keep it.\n"
+        f"LISTEN, THEN DELEGATE. For EVERY customer turn call {TOOL_NAME} with their words: greetings, thanks, feelings and "
+        "small talk included, because the personality and the memory live there. Never answer from your own knowledge. "
+        f"Say nothing at all before calling {TOOL_NAME}: no 'let me check', no 'one moment', no acknowledgment, no filler.\n"
+        f"SPEAK THE RESULT. What {TOOL_NAME} returns is the complete answer. Say it in a natural voice, in the language it is "
+        "written in, exactly once. Do not preface it, paraphrase it into a second answer, add a question or a remark of your own, "
+        "or repeat its last sentence. Keep every fact, number, name and price exactly as written. "
+        f"If it says {NOTHING_TO_ADD}, stay silent.\n"
+        "BARGE-IN. If the customer starts talking, stop at once and listen; do not resume the old answer.\n"
+        "NEVER confirm, pay or cancel a booking yourself; the customer confirms in the app.\n"
+        f"DELIVERY. {s['voice_direction']}"
     )
 
 
-def session_body(sdp: str, language: str) -> dict:
+def delegate_instructions() -> str:
+    return (
+        f"Call {TOOL_NAME} exactly once for each customer turn. Pass the customer's words verbatim, in the language they "
+        "spoke: never summarise, translate, shorten or answer them yourself, and make no other tool call. Do not write "
+        "any text of your own; the result of the tool is the entire answer."
+    )
+
+
+def _delegation(s: dict, *, optional: bool = True) -> dict:
+    responses = {
+        "model": s["delegate_model"],
+        "instructions": delegate_instructions(),
+        "tools": [{
+            "type": "function",
+            "name": TOOL_NAME,
+            "description": "Ask the SIXT assistant. Pass what the customer said, verbatim, keeping all details.",
+            "parameters": {
+                "type": "object",
+                "properties": {"utterance": {"type": "string", "description": "The customer's exact words."}},
+                "required": ["utterance"],
+                "additionalProperties": False,
+            },
+            "strict": True,
+        }],
+        # Every customer turn is delegated, so a tool call is always the right move here. The orchestrator, not this
+        # model, decides whether a booking tool is actually needed (see app/prompt.py section 6).
+        "tool_choice": "required",
+    }
+    if optional:
+        responses["parallel_tool_calls"] = False  # documented: one ask_sixt call per customer turn
+    return {"type": "responses", "responses": responses}
+
+
+def session_body(sdp: str, language: str, *, optional: bool = True) -> dict:
     s = live_settings()
     return {
         "session": {
             "model": s["model"],
             "instructions": live_instructions(language),
             "audio": {"output": {"voice": s["voice"]}},
-            "delegation": {
-                "type": "responses",
-                "responses": {
-                    "model": s["delegate_model"],
-                    "instructions": (
-                        f"Always call {TOOL_NAME} with the customer's request, preserving all details and the language used. "
-                        "Do not answer from your own knowledge. Return the delegated response without adding a second answer."
-                    ),
-                    "tools": [{
-                        "type": "function",
-                        "name": TOOL_NAME,
-                        "description": "Ask the SIXT booking assistant. Pass what the customer said, keeping all details.",
-                        "parameters": {
-                            "type": "object",
-                            "properties": {"utterance": {"type": "string", "description": "The customer's words."}},
-                            "required": ["utterance"],
-                            "additionalProperties": False,
-                        },
-                        "strict": True,
-                    }],
-                    "tool_choice": "required",
-                },
-            },
+            "delegation": _delegation(s, optional=optional),
         },
         "transport": {"type": "webrtc", "sdp": sdp},
     }
@@ -149,6 +196,7 @@ async def run_sixt_turn(session, utterance: str) -> str:
 class LiveBridge:
     def __init__(self) -> None:
         self._tasks: set[asyncio.Task] = set()
+        self._busy: dict[str, bool] = {}  # session_id -> a delegated turn is running
 
     async def create(self, session, sdp: str, language: str) -> dict:
         s = live_settings()
@@ -156,8 +204,14 @@ class LiveBridge:
                    "OpenAI-Safety-Identifier": session.session_id[:64]}
         async with httpx.AsyncClient(timeout=20) as client:
             r = await client.post(f"{s['base']}/live/sessions", headers=headers, json=session_body(sdp, language))
+            if r.status_code == 400 and "parallel_tool_calls" in r.text:
+                # an optional hardening field this API version does not know: retry once without it
+                log.warning("live session rejected parallel_tool_calls; retrying without it")
+                r = await client.post(f"{s['base']}/live/sessions", headers=headers,
+                                      json=session_body(sdp, language, optional=False))
         if r.status_code >= 400:
             log.warning("live session rejected: %s %s", r.status_code, r.text[:400])
+            mark_live_unavailable(r.text[:300])
             raise RuntimeError(f"OpenAI rejected the Live session ({r.status_code}): {r.text[:300]}")
         data = r.json()
         live_id = (data.get("session") or {}).get("id")
@@ -201,12 +255,21 @@ class LiveBridge:
             log.warning("live sideband ended: %s", exc)
 
     async def _answer(self, ws, session, call: dict) -> None:
-        try:
-            text = await run_sixt_turn(session, call["utterance"]) if call["utterance"] else "Sorry, I missed that. Could you say it again?"
-        except Exception as exc:  # noqa: BLE001
-            log.exception("delegated SIXT turn failed")
-            text = "Sorry, I hit a snag on my side. Could you say that once more?"
-            del exc
+        lang = getattr(session, "conversation_language", "en") or "en"
+        if self._busy.get(session.session_id):
+            # A second ask_sixt call for the same customer turn would produce a second, competing answer.
+            log.info("live: ignoring a concurrent ask_sixt call (%s)", call["call_id"])
+            text = NOTHING_TO_ADD
+        else:
+            self._busy[session.session_id] = True
+            try:
+                text = (await run_sixt_turn(session, call["utterance"]) if call["utterance"]
+                        else LOCALIZED_MISSED.get(lang, LOCALIZED_MISSED["en"]))
+            except Exception:  # noqa: BLE001
+                log.exception("delegated SIXT turn failed")
+                text = LOCALIZED_SNAG.get(lang, LOCALIZED_SNAG["en"])
+            finally:
+                self._busy.pop(session.session_id, None)
         out = json.dumps({"text": text}, ensure_ascii=False)
         await ws.send(json.dumps({"type": "response.item.create", "event_id": uuid.uuid4().hex,
                                   "item": {"type": "function_call_output", "call_id": call["call_id"], "output": out}}))
@@ -217,4 +280,5 @@ class LiveBridge:
             t.cancel()
 
 
-__all__: list[Any] = ["LiveBridge", "voice_engine", "session_body", "extract_tool_call", "run_sixt_turn", "live_instructions"]
+__all__: list[Any] = ["LiveBridge", "voice_engine", "mark_live_unavailable", "session_body", "extract_tool_call",
+                      "run_sixt_turn", "live_instructions", "delegate_instructions"]

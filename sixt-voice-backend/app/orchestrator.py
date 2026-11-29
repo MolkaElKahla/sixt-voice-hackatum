@@ -51,7 +51,7 @@ from .journey import TRIGGERS
 from .llm import LLMError
 from .listener import ListenerAgent
 from .models import TripState
-from .prompt import DEFAULT_PROFILE, build_mcp_system_prompt, build_system_prompt
+from .prompt import DEFAULT_PROFILE, build_mcp_system_prompt, build_system_prompt, conversation_pacing
 from .speech import (
     STT_LOCALES,
     TTS_LOCALES,
@@ -104,15 +104,15 @@ def confirmation_speech(language: str, reservation_number: str) -> str:
     messages = {
         "en": (
             f"Done. You're booked, reservation {spoken}. Nothing is charged now; you pay at pickup. "
-            "I'll remind you about online check-in before the trip."
+            "I'll stay with you from here: the route, the weather and finding your car."
         ),
         "de": (
             f"Erledigt. Ihre Buchung mit der Reservierungsnummer {spoken} ist bestätigt. "
-            "Jetzt wird nichts belastet; Sie zahlen bei der Abholung. Ich erinnere Sie vor der Fahrt an den Online-Check-in."
+            "Jetzt wird nichts belastet; Sie zahlen bei der Abholung. Ich begleite Sie ab hier: Route, Wetter und die Suche nach Ihrem Fahrzeug."
         ),
         "fr": (
             f"C'est fait. Votre réservation numéro {spoken} est confirmée. "
-            "Rien n'est débité maintenant : vous paierez à la prise en charge. Je vous rappellerai l'enregistrement en ligne avant le voyage."
+            "Rien n'est débité maintenant : vous paierez à la prise en charge. Je reste avec vous : itinéraire, météo et recherche de votre véhicule."
         ),
     }
     return messages.get(lang, messages["en"])
@@ -796,7 +796,14 @@ class VoiceSession:
             step_dropped[0] = True
             await emit({"type": "guard", "guard": guard, "detail": f"dropped: {text}"})
 
-        async def speak(text: str, kind: str = "sentence", **extra) -> None:
+        held_question: list[str] = []  # a question waits until the step's statements are out, then goes last
+
+        async def flush_question() -> None:
+            if held_question:
+                q = held_question.pop()
+                await speak(q, _from_hold=True)
+
+        async def speak(text: str, kind: str = "sentence", _from_hold: bool = False, **extra) -> None:
             nonlocal seq, last_spoken, real_spoken, answered
             if kind == "sentence":
                 if is_repeat(text, self._said_recent):
@@ -825,6 +832,11 @@ class VoiceSession:
                         step_dropped[0] = True
                         await emit({"type": "guard", "guard": "known_slot_question",
                                     "detail": f"dropped a question about '{slot}', which the customer already gave: {text}"})
+                        return
+                    if "?" in text and not _from_hold:
+                        if held_question:
+                            return await drop("one_question", text)
+                        held_question.append(text)  # spoken last in this step, after the facts that follow it
                         return
                 self._said_recent.append(text)
                 turn_words.update(w for w in grounding.tokens(text) if len(w) >= 3)
@@ -876,6 +888,17 @@ class VoiceSession:
         self._turn_tool_cache: dict[str, tuple] = {}
         self.tools.begin_turn(user_text, earlier_user, prev_assistant or "")
         await emit({"type": "state", "state": "thinking"})
+        if not self.tools.uses_remote_mcp and grounding.declined_vehicle_class(user_text, self.trip):
+            dropped = self.trip.vehicle_class
+            self.trip.vehicle_class = None
+            self.trip.slot_meta.pop("vehicle_class", None)
+            self.tools.state_epoch += 1  # results computed for the old type are void
+            self.tools.last_context = None
+            self.tools._invalidate_search_cache()
+            await emit({"type": "guard", "guard": "declined_vehicle_class",
+                        "detail": f"the customer no longer wants '{dropped}': search is no longer limited to it"})
+            await emit({"type": "draft", "draft": self.trip.draft_view()})
+            await emit(self.trip_event())
         if not self.tools.uses_remote_mcp:
             pre = grounding.explicit_facts(user_text, self.trip)
             if pre:
@@ -953,6 +976,7 @@ class VoiceSession:
                         conversation_language=language,
                         unclear_hint=date_hint(),
                         recent_said=list(self._said_recent),
+                        pacing=conversation_pacing(self.history, self.trip),
                     )
                 )
                 chunker = SpeechChunker(language=language)
@@ -977,6 +1001,7 @@ class VoiceSession:
                 tail = chunker.flush()
                 if tail:
                     await speak(tail)
+                await flush_question()
 
                 if not tool_calls:
                     said_text = " ".join(step_said) if step_dropped[0] else step_text.strip()
@@ -1045,6 +1070,8 @@ class VoiceSession:
                     self.cfg.timezone,
                     opener=use_opener,
                     conversation_language=language,
+                    recent_said=list(self._said_recent),
+                    pacing=conversation_pacing(self.history, self.trip),
                 )
                 chunker = SpeechChunker(language=language)
                 text = ""
@@ -1060,6 +1087,7 @@ class VoiceSession:
                 tail = chunker.flush()
                 if tail:
                     await speak(tail)
+                await flush_question()
                 if text.strip():
                     self.history.append({"role": "assistant", "content": text.strip()})
 
@@ -1082,13 +1110,13 @@ class VoiceSession:
         except LLMError as e:
             log.error("LLM error: %s", e)
             await emit({"type": "error", "message": str(e)})
-            await speak(fallback_text)
+            await speak(fallback_text, _from_hold=True)
             await emit({"type": "turn_done", "metrics": {**metrics, "total_ms": ms(), "failed": True}})
             await emit({"type": "state", "state": "listening"})
         except Exception as e:  # noqa: BLE001
             log.exception("turn failed")
             await emit({"type": "error", "message": f"{type(e).__name__}: {e}"})
-            await speak(fallback_text)
+            await speak(fallback_text, _from_hold=True)
             await emit({"type": "turn_done", "metrics": {**metrics, "total_ms": ms(), "failed": True}})
             await emit({"type": "state", "state": "listening"})
         finally:

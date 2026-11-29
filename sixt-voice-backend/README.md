@@ -6,7 +6,11 @@ Hey SIXT is a voice-first personal mobility concierge. The browser demo and opti
 - **For the iOS developer:** [docs/API.md](docs/API.md) · [docs/IOS_INTEGRATION.md](docs/IOS_INTEGRATION.md) · [docs/schemas/](docs/schemas/)
 - **Architecture:** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 
-Voice: by default the browser demo uses the browser's own speech recognition and synthesis (Chrome or Edge; no key). Set `VOICE_ENGINE=live` and `OPENAI_API_KEY` to use OpenAI GPT-Live instead (full-duplex, native interruption); the SIXT orchestrator then runs as GPT-Live's delegated `ask_sixt` backend. The Sixt LLM gateway has no audio models, so GPT-Live needs its own OpenAI project key. The product is the web demo.
+Voice has two paths, and only one speaks at a time (`VOICE_ENGINE`):
+
+- **`browser` (default):** the browser listens (Chrome or Edge SpeechRecognition) and the **server speaks each sentence with a neural voice** (`TTS_PROVIDER=edge`, free, no key; `POST /v1/tts`). If server TTS is off or fails, that sentence is spoken by the browser's own `speechSynthesis`.
+- **`live`:** OpenAI GPT-Live hears and speaks over WebRTC (`OPENAI_LIVE_VOICE=marin|cedar`). The SIXT orchestrator is the only brain: Live listens, delegates every customer turn to it (`ask_sixt`) and speaks the result. It needs an OpenAI key **with credits**; if OpenAI rejects the session (for example `credit_balance_exhausted`) the page falls back to the browser path above automatically.
+- **ElevenLabs is not connected.** `ELEVENLABS_*` variables are used only when you explicitly set `TTS_PROVIDER=elevenlabs` (and have quota).
 
 ## Run
 
@@ -35,18 +39,17 @@ WEATHER_OVERRIDE=                    # set "sunny" on demo day to show the conve
 ```
 - **Live contract test** (it never confirms): `RUN_LIVE=1 pytest -m live`. In PowerShell: `$env:RUN_LIVE="1"; .\.venv\Scripts\python.exe -m pytest -m live`.
 
-## Voice: choosing and testing models
-The gateway has no speech, transcription or realtime models. iOS uses device TTS/STT (`AVSpeechSynthesizer` and `SFSpeechRecognizer`); the browser demo uses the Web Speech API (or GPT-Live when enabled). Note that Chrome's SpeechRecognition sends microphone audio to the browser vendor's speech service.
+## Voice: models, voices and testing
+The SIXT gateway has no speech, transcription or realtime models. iOS uses device TTS/STT; the browser demo uses the Web Speech API for listening. Chrome's SpeechRecognition sends microphone audio to the browser vendor's speech service.
 
-- **Single coherent voice by default:** the optional fast opener is disabled in `.env.example`; generic timed acknowledgments and tool-progress filler speech are disabled so the main assistant owns the conversation. Keep `OPENER_ENABLED=false`, `OPENER_MODEL=` and `ACK_AFTER_MS=0` for the demo. See [docs/VOICE_QUALITY.md](docs/VOICE_QUALITY.md).
-- **Speech normalization:** spoken text is normalized for TTS ("82.81 EUR" → "82 euros 81", "689 km" → "689 kilometres", reservation numbers read digit by digit). Captions keep the raw text.
-- **Listen side by side** in the browser demo:
-  - `http://localhost:8000/?model=claude-haiku-5.5`
-  - `http://localhost:8000/?model=gpt-5.6`
-  - `http://localhost:8000/?model=claude-sonnet-5.5`
-  - Over the WebSocket API, the same switch is `hello{model, opener_model}`; over REST it's `POST /v1/sessions{model}`.
-- **Benchmark (scored):** `python scripts/voice_bench.py --runs 2 --models claude-haiku-5.5 gpt-5.6 claude-sonnet-5.5` writes `bench_results/voice_bench_*.md`. It reports time to the first real sentence, turn time, words per turn, correctness checks, and full transcripts.
-- **Rate limit:** the gateway key allows **60 requests/min, shared by the team**. A turn uses 2–4 requests. `LLM_RPM` paces the client, 429s are retried briefly, and `LLM_FALLBACK_MODELS` covers outages. Don't run the benchmark during the live demo.
+- **Which model answers:** `LLM_MODEL` (via the SIXT gateway) writes everything the customer hears and decides which tools to call. `OPENAI_LIVE_DELEGATE_MODEL` only decides to call `ask_sixt` and never writes the answer. Evidence for the choice is in [docs/VOICE_QUALITY.md](docs/VOICE_QUALITY.md). `LLM_FALLBACK_MODELS` only fire on errors and now log a warning every time they do.
+- **One coherent voice:** `OPENER_ENABLED=false`, `LISTENER_ENABLED=false`, `ACK_AFTER_MS=0`. There are no timed acknowledgments or filler lines; the UI shows a thinking state while tools run.
+- **Conversation quality (real gateway model):** `python scripts/voice_regression.py G H I J --judge claude-opus-5.5,azure/gpt-6.2-sol` runs the personality scenarios (discovery, memory, emotion, price concern, declined offers, correction, nervous driver, slow tools, tool failure) and saves full transcripts to `bench_results/conversations/`. `... L --real-sixt` checks booking integrity against the real stage MCP (it never taps Confirm).
+- **Latency per model:** `python scripts/ttft.py claude-sonnet-5.5 azure/gpt-6.2-sol --runs 3` (unique nonce per request, because the gateway caches identical ones).
+- **Voice audition (same sentences, every voice, real audio):** `python scripts/voice_audition.py` writes `bench_results/voice_audition/en/index.html`. Candidates that cannot run (no credits, no quota) are reported as skipped with the API's reason, never faked.
+- **Browser tests:** `python scripts/demo_journey_e2e.py` (demo journey in headless Chrome, no LLM needed).
+- **Speech normalization:** spoken text is normalized for TTS ("82.81 EUR" -> "82 euros 81", "689 km" -> "689 kilometres"). Captions keep the raw text.
+- **Rate limit:** the gateway key allows **60 requests/min, shared by everyone using it**. Run benchmarks one at a time and never during the live demo.
 
 ## The demo (about 2 minutes)
 Start the server live, or use `cli.py`. In the CLI, `/advance <moment>` jumps the journey clock.
